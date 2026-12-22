@@ -10,8 +10,8 @@
   `dev.eg.box.EgboxApplication`（继承 TermuxApplication）、`dev.eg.box.EgboxMainActivity`（Compose 宿主）、
   `dev.eg.box.TermuxLauncherActivity`（可选）。只由集成者改。
 - `egbox-core/`：Kotlin 胶水 + 身体 + 日志 + MCP + 容器/安装器（包 `dev.eg.box.core`，namespace `dev.eg.box.core`）。
-  - EGM（`com.elegantgeek.egm:egm:0.1.0`）做 MCP 服务端。
-  - EGK（`egbox-core/libs/egk-3.1.2.aar`）做后台保活（`com.elegantgeek.egk.*`，看 EGK README）。
+  - EGM（`com.elegantgeek.egm:egm:0.2.0`）做 MCP 服务端，强制 Bearer token（`egm_…`），默认 `EgmNetworkMode.Loopback`。
+  - EGK（`egbox-core/libs/egk-3.2.0.aar`）做后台保活（固定通知模板 `.projectName("EGBox")` → `EGBox 服务 / 后台保活运行中 / 停止保活`）（`com.elegantgeek.egk.*`，看 EGK README）。
   - EGLC 0.16 由 Rust crate `rust/egbox-log` 编译 `libegbox_log.so`，Kotlin 类 `EgLogNative`（JNI）。
 - `egbox-ui/`：Compose + EGUI 0.6.1（唯一依赖 `implementation("com.elegantgeek.egui:egui:0.6.1")`，
   Miuix 由它传递；不要声明 miuix-* 坐标）。包 `dev.eg.box.ui`。
@@ -73,7 +73,7 @@ object EgLogNative {
 
 ## 3. 本地服务（Kotlin `EgboxServer`）
 
-- **MCP**：EGM `com.elegantgeek.egm.EgmServer`，host `127.0.0.1`，port **8787**（被占则 8788–8899 顺延，REST 用其后一位），
+- **MCP**：EGM `com.elegantgeek.egm.EgmServer`，host `127.0.0.1`，port **7787**（被占则 7788–7889 顺延，REST 用其后一位），
   path `/mcp`，server name `egbox-body`，version `1.0.0`，token = `bridge.token`（32 hex，首次生成持久化），
   `auditPersistPath = $egboxDir/mcp-audit.jsonl`，`auditRingSize = 1024`，`maxConcurrent = 16`。
   `start()/stop()/destroy()` 只能在后台线程调用。
@@ -88,7 +88,7 @@ object EgLogNative {
     `GET /logs?limit=50&kind=&level=&keyword=`、`GET /logs/triage`、`GET /logs/stats`、`POST /logs/export`。
   - 错误码 `401 BAD_TOKEN`、`503 A11Y_OFF`、`400 BAD_REQUEST`、`501 NOT_IMPLEMENTED`。
 - **bridge.json**（0600，启动/换令牌后写）：
-  `{"host":"127.0.0.1","mcp_port":8787,"rest_port":8788,"mcp":"http://127.0.0.1:8787/mcp","rest":"http://127.0.0.1:8788","token":"<32hex>","version":"1.0.0","pid":<android.os.Process.myPid()>}`
+  `{"host":"127.0.0.1","mcp_port":7787,"rest_port":7788,"mcp":"http://127.0.0.1:7787/mcp","rest":"http://127.0.0.1:7788","token":"<32hex>","version":"1.0.0","pid":<android.os.Process.myPid()>}`
 - 日志事件（EGLC event）：`app.start`、`app.stop`、`mcp.start`/`mcp.stop`/`mcp.fail`、`mcp.token.rotate`、
   `rest.start`/`rest.stop`、`tool.call`（fields: `{tool, ok, ms}`）、`tool.error`、`log.export`、`log.clear`、
   `log.query`（fields: `{kind,count,ms}`，不要带 keyword 原文可带长度）、`service.start`、`a11y.connected`/`a11y.disconnected`、
@@ -158,8 +158,8 @@ object Egbox {
   "bootstrap": {"installed": true},
   "keepAlive": {"enabled": true, "running": true},
   "server": {"running": true, "starting": false, "error": "",
-             "mcpPort": 8787, "restPort": 8788,
-             "mcpUrl": "http://127.0.0.1:8787/mcp", "restUrl": "http://127.0.0.1:8788",
+             "mcpPort": 7787, "restPort": 7788,
+             "mcpUrl": "http://127.0.0.1:7787/mcp", "restUrl": "http://127.0.0.1:7788",
              "token": "…", "prompt": "…", "tools": 43, "a11y": true},
   "perms": {"a11y": true, "root": {"granted": false, "detail": "未授权"}, "shizuku": false,
             "notif": true, "batteryIgnored": false, "usage": false, "installedApps": true},
@@ -219,3 +219,24 @@ object Egbox {
 - compileSdk 37 · minSdk 26 · targetSdk 28 · NDK 28.2.13676358（`/home/user/Android/Sdk/ndk/28.2.13676358`）
 - Android SDK：`/home/user/android-sdk`
 - Rust 1.100 + aarch64-linux-android；EGLC SDK `/home/user/eglc/SDK`（0.16.0）；crates 走 rsproxy（默认 ~/.cargo 已配置）。
+
+### 登录 / 运行 / 通知补充约定（2026-12-23）
+- 豆包 CLI 登录直接执行官方 `doubao login --qr=png`（禁止预启动 `--type=service` 后死等 socket）。
+  - 防呆：容器未就绪自动 `ContainerManager.install` 并展示实时 `detail`；应用未安装或二进制不可执行自动跑 `install-app.sh` 修复。
+  - 每次登录拥有独立世代号 `_gen` 与目录 `/mnt/egbox/tmp/login-<gen>/`，结果写 `result.json`；重新获取立即取代旧尝试，互不覆盖。
+  - `ok` 仅在真正登录完成时为 true；二维码待扫为 `ok=false, pending=true, qrPath=...`，弹窗自行 600ms 轮询 `loginState` 且仅在 `ok && !pending` 时自动关闭。
+- 应用「运行」按钮走 `Egbox.runApp` 无头后台执行（豆包用官方 `dcli --service-start` 并保持 proot 主进程存活），不启动 `TermuxActivity`，结果写 `runResult` 并 Toast「运行成功」或失败原因；未登录自动发起扫码登录；登录成功后自动触发一次后台运行。
+- 桥服务（EGM MCP + REST）直接进程内启停，不再使用独立前台服务 `EgboxService`；启动时清理旧通知 4100 与渠道 `egbox_bridge`，只保留 EGK 固定模板保活通知。
+
+### x86_64 CLI 容器兼容约定（豆包 CLI SIGILL / TTNet / 共享内存修复）
+- 背景：ARM64 proot 容器内运行 x86_64 的豆包 CLI 时存在三处底层不兼容：
+  1. 后端子进程 `execve` x86_64 ELF 被 proot `-L` loader 直接映射到 ARM64 CPU 导致 `SIGILL`（`service_unavailable: 共享服务启动期间退出（退出码：-1）`）；
+  2. TTNet 的 `libsscronet.so` 缺 x86_64 `libnss3:amd64`、`libnspr4:amd64`、`libglib2.0-0t64:amd64`；
+  3. 后端写 `/dev/shm`（Android tmpfs `noexec`/权限受限）报 `EACCES` 触发 Chromium FATAL。
+- 修复组件（全部固化进 `assets/egbox/`，`ensureScripts` 自动释放）：
+  - `libegbox-qemu-exec.so`（x86_64 `LD_PRELOAD` shim，源码见 `scripts/egbox/libegbox-qemu-exec.c`）：拦截 `execve/execv/execvp/execvpe/posix_spawn/posix_spawnp`，仅对 `e_machine=EM_X86_64` 的 ELF（及 `/proc/self/exe`）改道 `qemu-x86_64-static`，ARM64 二进制和脚本原样放行；向孙进程透传 `LD_PRELOAD`。
+  - `eg_qemu_compat.py`（幂等适配模块）：部署 shim 到 `/usr/local/lib/libegbox-qemu-exec.so`，缺库时自动 `apt-get install` amd64 网络库（t64 包名自动回退），重写 `/usr/local/bin/doubao` 与 `dcli` wrapper（导出 `LD_PRELOAD`、`EG_QEMU_BIN`、`EG_QEMU_TARGET_EXE`、`LD_LIBRARY_PATH`），并检查 `/dev/shm` 可写。登录（`container-login.py`）、安装（`container-install.py`）、无头运行（`AppInstaller.startHeadlessRun`）三条路径执行前都会自动调用，老容器无需手动重装即可自动补齐。
+  - `proot-distro`：`cmd_login` 自动创建宿主 `$EGBOX_TMP_DIR/dev-shm`（权限 777，属主 App UID）并追加 `--bind=$EGBOX_TMP_DIR/dev-shm:/dev/shm`，给容器私有可写共享内存。
+  - `container-bootstrap.sh`：新容器初始化时预装上述 `:amd64` 库并预置 shim。
+  - 二维码过期防呆：`container-login.py` 在二维码 60 秒过期后自动重新执行登录换新码（新文件名 `qrcode-<id>-r<N>.png` 触发 Compose 重载，总预算 6 分钟，失败才返回友好中文 error）；关闭登录弹窗调用 `Egbox.cancelLoginApp` 递增世代并写 `login-current-<id>.txt=-1` 立即终止后台登录进程。
+  - 单飞防重入：`Egbox.loginApp(ctx, id, force=false)`（卡片「登录」与未登录自动拉起）在已有登录线程存活时直接复用现有二维码/进度，绝不重复拉起 `doubao login`；仅弹窗「重新获取」传 `force=true` 强制新开，且新开前通过 `cleanup-login.sh` 清理本 App UID 遗留的 `login-app.sh`/`container-login.py`/`doubao login` 进程（不动 `dcli --service-start`）并等 2 秒释放锁；`doLogin` 直接持有 `Process` 句柄并用带时间戳的 `login-<gen>-<ts>` 独立目录，取消/关窗/世代过期都会 `destroy()` 旧进程。

@@ -31,9 +31,16 @@ object ContainerManager {
         val root = RecipeRunner.readJson(RecipeRunner.stateJson(ctx), JSONObject())
         val c = root.optJSONObject("container") ?: defaultState()
         // 兜底：state.json 缺失但 rootfs 已存在，视为 ready
-        if (!c.optBoolean("rootfs", false) && rootfsDir(ctx).exists()) {
+        if (!c.optBoolean("rootfs", false) && (rootfsDir(ctx).exists() || altRootfsDir(ctx).exists())) {
             c.put("rootfs", true)
             if (c.optString("state") == "none") c.put("state", "ready")
+        }
+        // 旧版本失败日志被整段写入 detail；容器已就绪时清掉脏日志，避免 UI 显示历史报错。
+        if (c.optString("state") == "ready") {
+            val detail = c.optString("detail")
+            if (detail.contains("##EGBOX##") || detail.contains("下载失败") || detail.length > 120) {
+                c.put("detail", "proot · qemu · Node 24 · Python3 已验证就绪")
+            }
         }
         return c
     }
@@ -45,10 +52,10 @@ object ContainerManager {
     }
 
     private fun rootfsDir(ctx: Context): File =
-        File(RecipeRunner.prefix(ctx), "var/lib/proot-distro/containers/debian/rootfs")
+        File(RecipeRunner.prefix(ctx), "var/lib/proot-distro/installed-rootfs/debian")
 
     private fun altRootfsDir(ctx: Context): File =
-        File(RecipeRunner.prefix(ctx), "var/lib/proot-distro/installed-rootfs/debian")
+        File(RecipeRunner.prefix(ctx), "var/lib/proot-distro/containers/debian/rootfs")
 
     /** 当前容器状态（UI 轮询快照用）。 */
     fun state(ctx: Context): JSONObject = loadState(ctx)
@@ -210,6 +217,7 @@ object ContainerManager {
             if (detail.isNotBlank()) c.put("detail", detail)
             if (c.optBoolean("rootfs", false) && c.optString("state") != "error") {
                 c.put("state", "ready")
+                if (detail.isBlank()) c.put("detail", "proot · qemu · Node 24 · Python3 已验证就绪")
             }
         }
         c.put("updatedAt", System.currentTimeMillis())

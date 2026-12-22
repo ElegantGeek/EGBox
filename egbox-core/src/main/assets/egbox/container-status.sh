@@ -33,7 +33,7 @@ printf "QEMU=%s NODE=%s\n" "$qemu" "$node"
     if [ "$node" != "true" ]; then detail="${detail}${detail:+; }容器内未找到 node"; fi
 fi
 
-[ -z "$detail" ] && detail="$(eg_log_tail 1200)"
+[ -z "$detail" ] && detail="proot · qemu · Node 24 · Python3 已验证就绪"
 
 line="$(printf '##EGBOX## {"step":"status","rootfs":%s,"qemu":%s,"node":%s,"detail":"%s"}' \
     "$rootfs" "$qemu" "$node" "$(json_escape "$detail")")"

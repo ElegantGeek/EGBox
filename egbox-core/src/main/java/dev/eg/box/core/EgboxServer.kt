@@ -1,7 +1,10 @@
 package dev.eg.box.core
 
 import android.content.Context
+import com.elegantgeek.egm.EgmClientPrompt
+import com.elegantgeek.egm.EgmNetworkMode
 import com.elegantgeek.egm.EgmServer
+import com.elegantgeek.egm.EgmToken
 import org.json.JSONObject
 import java.io.File
 import java.net.InetSocketAddress
@@ -21,10 +24,10 @@ object EgboxServer {
 
     private const val PREFS = "egbox"
     private const val K_TOKEN = "bridge.token"
-    private const val PORT_MIN = 8787
-    private const val PORT_MAX = 8899
+    private const val PORT_MIN = 7787
+    private const val PORT_MAX = 7889
     private const val SERVER_NAME = "egbox-body"
-    private const val SERVER_VERSION = "1.0.1"
+    private const val SERVER_VERSION = "1.0.3"
 
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "egbox-server-lifecycle").apply { isDaemon = true }
@@ -47,6 +50,8 @@ object EgboxServer {
     @Volatile var addr: String = "127.0.0.1"
         private set
     @Volatile var token: String = ""
+        private set
+    @Volatile var clientPrompt: String = ""
         private set
 
     /** 启动 MCP + REST（后台线程，返回即已排队）。 */
@@ -85,7 +90,7 @@ object EgboxServer {
         val egm = EgmServer.Builder().apply {
             name = SERVER_NAME
             version = SERVER_VERSION
-            host = "127.0.0.1"
+            networkMode = EgmNetworkMode.Loopback
             port = freePort
             path = "/mcp"
             token = this@EgboxServer.token
@@ -100,6 +105,7 @@ object EgboxServer {
         addr = egm.addr ?: "127.0.0.1"
         mcpPort = egm.port ?: freePort
         egm.bearerToken?.let { token = it }
+        clientPrompt = try { EgmClientPrompt.build(egm) } catch (_: Throwable) { "" }
 
         val restBridge = RestBridge(ctx, "127.0.0.1", mcpPort + 1, token, toolSet)
         restBridge.start()
@@ -129,6 +135,7 @@ object EgboxServer {
                     try { s.destroy() } catch (_: Throwable) {}
                 }
                 server = null
+                clientPrompt = ""
                 EgLog.event(appCtx, "mcp.stop", "end", "mcp stopped", null)
             } catch (t: Throwable) {
                 lastError = t.message ?: t.javaClass.simpleName
@@ -139,7 +146,7 @@ object EgboxServer {
     /** 换令牌：生成新 token 持久化并重启服务，返回新 token。 */
     fun rotateToken(ctx: Context): String {
         val appCtx = ctx.applicationContext
-        val newToken = randomHex(32)
+        val newToken = EgmToken.generate()
         appCtx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit().putString(K_TOKEN, newToken).apply()
         token = newToken
@@ -181,14 +188,16 @@ object EgboxServer {
         server?.let { try { it.stop() } catch (_: Throwable) {}; try { it.destroy() } catch (_: Throwable) {} }
         server = null
         running = false
+        clientPrompt = ""
         tools = null
     }
 
     private fun ensureToken(ctx: Context): String {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         var t = p.getString(K_TOKEN, "") ?: ""
-        if (t.isEmpty()) {
-            t = randomHex(32)
+        if (t.isEmpty() || !t.startsWith("egm_")) {
+            // EGM 0.2.0 统一由 EgmToken 生成 egm_ 前缀高熵 Bearer token
+            t = EgmToken.generate()
             p.edit().putString(K_TOKEN, t).apply()
         }
         return t

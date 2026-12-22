@@ -9,6 +9,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # shellcheck source=common.sh
 source "$SCRIPT_DIR/common.sh"
 
+RECIPE="${1:-/mnt/egbox/tmp/recipe.json}"
+
 # shellcheck disable=SC2086
 exec "$(eg_proot_distro)" login "$DEBIAN_DISTRO" $(eg_login_args) -- \
-    python3 /mnt/egbox/bin/container-login.py "/mnt/egbox/tmp/recipe.json"
+    python3 /mnt/egbox/bin/container-login.py "$RECIPE"

@@ -714,16 +714,12 @@ public final class TermuxService extends Service implements AppShell.AppShellCli
 
     /** Launch the {@link }TermuxActivity} to bring it to foreground. */
     private void startTermuxActivity() {
-        // For android >= 10, apps require Display over other apps permission to start foreground activities
-        // from background (services). If it is not granted, then TermuxSessions that are started will
-        // show in Termux notification but will not run until user manually clicks the notification.
-        if (PermissionUtils.validateDisplayOverOtherAppsPermissionForPostAndroid10(this, true)) {
+        // EGBox always launches TermuxActivity from the foreground MainActivity right after
+        // starting this service, so do not gate session creation on overlay permission.
+        try {
             TermuxActivity.startTermuxActivity(this);
-        } else {
-            TermuxAppSharedPreferences preferences = TermuxAppSharedPreferences.build(this);
-            if (preferences == null) return;
-            if (preferences.arePluginErrorNotificationsEnabled(false))
-                Logger.showToast(this, this.getString(R.string.error_display_over_other_apps_permission_not_granted_to_start_terminal), true);
+        } catch (Throwable t) {
+            Logger.logError(LOG_TAG, "Failed to start TermuxActivity: " + t);
         }
     }
 

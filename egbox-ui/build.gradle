@@ -25,4 +25,6 @@ dependencies {
     implementation project(':egbox-core')
     // EGUI SDK only: it brings Miuix (miuix-ui api + miuix-blur runtime) transitively.
     implementation("com.elegantgeek.egui:egui:0.6.1")
+    // Miuix 原生可拖动悬浮导航栏（GlassNavigationBar）
+    implementation("top.yukonga.miuix.kmp:miuix-glass:0.9.5-rc06")
 }

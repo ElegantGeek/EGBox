@@ -278,6 +278,8 @@ cmd_login() {
     # 每次登录刷新一份 resolv.conf 并 bind 进容器
     local resolv="$EGBOX_TMP_DIR/container-resolv.conf"
     mkdir -p "$EGBOX_TMP_DIR" 2>/dev/null || true
+    mkdir -p "$EGBOX_TMP_DIR/dev-shm" 2>/dev/null || true
+    chmod 777 "$EGBOX_TMP_DIR/dev-shm" 2>/dev/null || true
     printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 8.8.8.8\n' > "$resolv" 2>/dev/null || true
 
     local args=(
@@ -289,6 +291,7 @@ cmd_login() {
         --root-id
         --cwd=/root
         --bind=/dev
+        "--bind=$EGBOX_TMP_DIR/dev-shm:/dev/shm"
         --bind=/dev/urandom:/dev/random
         --bind=/proc
         --bind=/proc/self/fd:/dev/fd

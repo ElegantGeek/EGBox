@@ -14,6 +14,9 @@ import subprocess
 import sys
 import tempfile
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import eg_qemu_compat
+
 APPS_DIR = "/opt/egbox/apps"
 NPM_PREFIX = "/opt/egbox-npm"
 USR_BIN = "/usr/local/bin"
@@ -298,19 +301,17 @@ class Engine:
 
         bin_name = (self.r.get("bins") or ["doubao"])[0]
         qemu = "/usr/bin/qemu-x86_64-static"
+        if not os.path.exists("/lib64/ld-linux-x86-64.so.2"):
+            raise RuntimeError("缺少 x86_64 运行库（/lib64/ld-linux-x86-64.so.2），请重新初始化容器或安装 libc6:amd64 / libgnutls30:amd64 / libgcrypt20:amd64")
+        eg_qemu_compat.ensure_shim()
+        ok, detail = eg_qemu_compat.ensure_amd64_deps()
+        if not ok:
+            raise RuntimeError("x86_64 网络库安装失败: %s" % detail)
         binary = os.path.join(self.install_dir, "doubao")
-        self.write_wrapper(bin_name, [
-            'export HOME=/root',
-            'export LD_LIBRARY_PATH="%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' % self.install_dir,
-            'exec %s "%s" "$@"' % (qemu, binary),
-        ])
+        self.write_wrapper(bin_name, eg_qemu_compat.doubao_wrapper_lines(self.install_dir, binary))
         # 兼容原名入口
         if bin_name != "doubao":
-            self.write_wrapper("doubao", [
-                'export HOME=/root',
-                'export LD_LIBRARY_PATH="%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' % self.install_dir,
-                'exec %s "%s" "$@"' % (qemu, binary),
-            ])
+            self.write_wrapper("doubao", eg_qemu_compat.doubao_wrapper_lines(self.install_dir, binary))
         shutil.rmtree(tmp, ignore_errors=True)
 
     # ---------- pipx ----------
@@ -502,5 +503,47 @@ def main(argv):
     return 0 if out["ok"] else 1
 
 
+def _write_error_result(argv, exc):
+    import traceback
+    recipe_path = argv[1] if len(argv) > 1 else ""
+    result_path = argv[2] if len(argv) > 2 and argv[2] else None
+    mode = argv[3] if len(argv) > 3 else "install"
+    target_id = argv[4] if len(argv) > 4 else None
+    recipe = {}
+    try:
+        if recipe_path:
+            recipe = load_recipe(recipe_path)
+    except Exception:
+        pass
+    rid = (target_id if mode == "uninstall" and target_id else None) or recipe.get("id") or "unknown"
+    if not result_path:
+        result_path = "/mnt/egbox/tmp/result-%s.json" % rid
+    out = {
+        "ok": False,
+        "id": rid,
+        "version": "",
+        "bins": {},
+        "installDir": "",
+        "message": "",
+        "error": "%s: %s" % (type(exc).__name__, exc),
+        "traceback": traceback.format_exc()[-2000:],
+    }
+    try:
+        os.makedirs(os.path.dirname(result_path), exist_ok=True)
+        with open(result_path, "w", encoding="utf-8") as f:
+            json.dump(out, f, ensure_ascii=False, indent=2)
+    except Exception:
+        pass
+    return out
+
+
 if __name__ == "__main__":
-    sys.exit(main(sys.argv))
+    try:
+        sys.exit(main(sys.argv))
+    except SystemExit:
+        raise
+    except Exception as e:
+        _write_error_result(sys.argv, e)
+        traceback = __import__("traceback")
+        traceback.print_exc()
+        sys.exit(1)

@@ -1,35 +1,64 @@
 package dev.eg.box.ui
 
 import android.content.Context
+import android.graphics.BitmapFactory
+import android.widget.Toast
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import com.elegantgeek.egui.ext.EgCardRow
 import com.elegantgeek.egui.ext.LocalEgPopupDeck
 import dev.eg.box.core.Egbox
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Scaffold
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.Button
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.Icon
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
 import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TopAppBar
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+/**
+ * 应用页：每个配方一张分组卡片（BasicComponent 标题行 + 说明 + 操作按钮行），
+ * 结构与 demo 分组设置页同构；全部操作经 Egbox 门面。
+ */
 @Composable
 internal fun AppsScreen(
     snapshot: JSONObject?,
@@ -43,44 +72,48 @@ internal fun AppsScreen(
     val merged = remember(installed.toString(), catalog.toString()) {
         mergeApps(installed, catalog)
     }
+    val installedCount = merged.count { it.installed }
 
     var showCustom by remember { mutableStateOf(false) }
+    var loginAppId by remember { mutableStateOf<String?>(null) }
+    var loginAppName by remember { mutableStateOf("") }
+    var loginBaseline by remember { mutableStateOf("") }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = "应用",
-                actions = {
-                    TextButton(text = "刷新目录", onClick = {
-                        runCatching { Egbox.refreshCatalog(ctx) }
-                        onRefresh()
-                    })
+    EgPage(
+        title = "应用",
+        subtitle = "共 ${merged.size} 个配方 · 已装 $installedCount 个",
+        actions = {
+            TopBarTextAction(
+                text = "刷新目录",
+                onClick = {
+                    runCatching { Egbox.refreshCatalog(ctx) }
+                    onRefresh()
                 },
             )
         },
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = innerPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.End,
-                ) {
-                    TextButton(
-                        text = if (showCustom) "收起自定义" else "+ 自定义 CLI",
-                        onClick = { showCustom = !showCustom },
+    ) {
+        item { EgGroupTitle("自定义 CLI") }
+        item {
+            EgCardGroup {
+                if (!showCustom) {
+                    BasicComponent(
+                        title = "添加自定义 CLI",
+                        summary = "填写名称、安装命令、运行命令与可选登录命令",
+                        startAction = {
+                            Icon(
+                                imageVector = EgIcons.add,
+                                contentDescription = null,
+                                modifier = Modifier.size(24.dp),
+                                tint = MiuixTheme.colorScheme.primary,
+                            )
+                        },
+                        endActions = {
+                            ChevronIcon(modifier = Modifier.align(Alignment.CenterVertically))
+                        },
+                        onClick = { showCustom = true },
                     )
-                }
-            }
-
-            if (showCustom) {
-                item {
-                    CustomAppCard(
+                } else {
+                    CustomAppForm(
                         ctx = ctx,
                         onDone = {
                             showCustom = false
@@ -89,19 +122,51 @@ internal fun AppsScreen(
                     )
                 }
             }
+        }
 
-            items(merged.size) { index ->
-                val app = merged[index]
+        item { EgGroupTitle("应用列表") }
+
+        if (merged.isEmpty()) {
+            item {
+                EgCardGroup {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("暂无可用配方", style = MiuixTheme.textStyles.headline1, color = MiuixTheme.colorScheme.onBackground)
+                        Text(
+                            "点击上方「刷新目录」重新拉取，或添加自定义 CLI。",
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+        }
+
+        items(count = merged.size, key = { index -> merged[index].id.ifBlank { "app-$index" } }) { index ->
+            val app = merged[index]
+            EgCardGroup {
                 AppItemCard(
                     app = app,
                     ctx = ctx,
                     onRefresh = onRefresh,
+                    onLogin = {
+                        loginAppId = app.id
+                        loginAppName = app.name
+                        loginBaseline = app.loginResult?.toString().orEmpty()
+                        runCatching { Egbox.loginApp(ctx, app.id) }
+                        onRefresh()
+                    },
                     onUninstall = {
                         deck?.push(
                             title = "卸载 ${app.name}？",
                             subtitle = "将移除其包装器与已装记录，容器内残留文件需手动清理。",
                             rows = listOf(
-                                com.elegantgeek.egui.ext.EgCardRow(
+                                EgCardRow(
                                     title = app.name,
                                     subtitle = app.version.ifBlank { "未记录版本" },
                                 ),
@@ -116,16 +181,38 @@ internal fun AppsScreen(
                     },
                 )
             }
-
-            item {
-                Text(
-                    "共 ${merged.size} 个配方 · 安装 / 更新 / 登录 / 运行均经 EGBox 门面执行。",
-                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                )
-            }
         }
+
+        item {
+            Text(
+                text = "共 ${merged.size} 个配方 · 安装 / 更新 / 登录 / 运行均经 EGBox 门面执行。",
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 28.dp, vertical = 8.dp),
+                style = MiuixTheme.textStyles.footnote1,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+    }
+
+    val loginId = loginAppId
+    if (loginId != null) {
+        val live = merged.firstOrNull { it.id == loginId }
+        LoginQrDialog(
+            appId = loginId,
+            appName = live?.name?.ifBlank { loginAppName } ?: loginAppName,
+            loginResult = live?.loginResult,
+            baselineJson = loginBaseline,
+            onRetry = {
+                loginBaseline = live?.loginResult?.toString().orEmpty()
+                runCatching { Egbox.loginApp(ctx, loginId, force = true) }
+                onRefresh()
+            },
+            onDismiss = {
+                runCatching { Egbox.cancelLoginApp(ctx, loginId) }
+                loginAppId = null
+            },
+        )
     }
 }
 
@@ -140,6 +227,8 @@ private data class AppItem(
     val busy: Boolean,
     val status: String,
     val login: String,
+    val loginResult: JSONObject?,
+    val runResult: JSONObject? = null,
 )
 
 private fun mergeApps(installed: JSONArray, catalog: JSONArray): List<AppItem> {
@@ -158,6 +247,7 @@ private fun mergeApps(installed: JSONArray, catalog: JSONArray): List<AppItem> {
                 busy = false,
                 status = "",
                 login = c.optStr("login"),
+                loginResult = null,
             )
         }
     }
@@ -176,10 +266,13 @@ private fun mergeApps(installed: JSONArray, catalog: JSONArray): List<AppItem> {
                 busy = a.optBool("busy"),
                 status = a.optStr("status"),
                 login = a.optStr("login").ifBlank { base?.login.orEmpty() },
+                loginResult = a.optJSONObject("loginResult"),
+                runResult = a.optJSONObject("runResult"),
             )
         }
     }
-    return map.values.toList()
+    // 已装在前、未装在后，各自保持原顺序。
+    return map.values.sortedByDescending { it.installed }
 }
 
 @Composable
@@ -187,111 +280,186 @@ private fun AppItemCard(
     app: AppItem,
     ctx: Context,
     onRefresh: () -> Unit,
+    onLogin: () -> Unit,
     onUninstall: () -> Unit,
 ) {
-    Card(Modifier.padding(horizontal = 12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    val colors = MiuixTheme.colorScheme
+    val hasError = app.status == "error"
+    val meta = buildList {
+        if (app.vendor.isNotBlank()) add(app.vendor)
+        val rt = runtimeLabel(app.runtime)
+        if (rt.isNotBlank()) add(rt)
+        if (app.version.isNotBlank()) add("v${app.version}")
+    }.joinToString(" · ")
+
+    BasicComponent(
+        title = app.name,
+        summary = meta.ifBlank { null },
+        endActions = {
+            StatusPill(
+                label = when {
+                    app.busy -> "处理中"
+                    hasError -> "异常"
+                    app.runResult?.optBool("running") == true -> "运行中"
+                    app.installed -> "已装"
+                    else -> "未装"
+                },
+                active = app.installed && !hasError,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        },
+    )
+
+    if (app.note.isNotBlank()) {
+        Text(
+            text = app.note,
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 12.dp),
+            style = MiuixTheme.textStyles.body2,
+            color = colors.onSurfaceVariantSummary,
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 2,
+        )
+    }
+
+    if (app.busy) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            CircularProgressIndicator(progress = null, strokeWidth = 2.dp, size = 16.dp)
+            Text(
+                text = "正在执行安装 / 更新，完成后自动刷新状态。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantSummary,
+            )
+        }
+    } else if (hasError) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Icon(
+                imageVector = EgIcons.warning,
+                contentDescription = null,
+                modifier = Modifier.size(16.dp),
+                tint = colors.onSurface,
+            )
+            Text(
+                text = "上次操作失败，可重新安装或查看运行日志。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantSummary,
+            )
+        }
+    }
+
+    val runMsg = app.runResult?.optStr("message").orEmpty()
+    val runBusyNow = app.runResult?.optBool("busy") == true
+    val runOk = app.runResult?.optBool("ok") == true
+    if (runMsg.isNotBlank()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (runBusyNow) {
+                CircularProgressIndicator(progress = null, strokeWidth = 2.dp, size = 14.dp)
+            }
+            Text(
+                text = runMsg,
+                modifier = Modifier.weight(1f),
+                style = MiuixTheme.textStyles.footnote1,
+                color = when {
+                    runBusyNow -> colors.onSurfaceVariantSummary
+                    runOk -> colors.primary
+                    else -> Color(0xFFD32F2F)
+                },
+            )
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 16.dp, end = 16.dp, bottom = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (app.installed) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(app.name, style = MiuixTheme.textStyles.title2)
-                    if (app.vendor.isNotBlank()) {
-                        Text(
-                            app.vendor,
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                }
-                Column(horizontalAlignment = Alignment.End) {
-                    StatusPill(
-                        when {
-                            app.busy -> "处理中"
-                            app.status == "error" -> "异常"
-                            app.installed -> "已装"
-                            else -> "未装"
-                        },
-                        app.installed || app.busy,
-                    )
-                    if (app.version.isNotBlank()) {
-                        Text(
-                            app.version,
-                            style = MiuixTheme.textStyles.footnote1,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                        )
-                    }
-                }
-            }
-
-            if (app.note.isNotBlank()) {
-                Text(
-                    app.note,
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-                    overflow = TextOverflow.Ellipsis,
-                    maxLines = 2,
-                )
-            }
-
-            val tag = runtimeLabel(app.runtime)
-            if (tag.isNotBlank()) {
-                Text(
-                    tag,
-                    style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.primary,
-                )
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                when {
-                    !app.installed -> TextButton(
-                        text = "安装",
-                        enabled = !app.busy,
-                        onClick = {
-                            runCatching { Egbox.installApp(ctx, app.id) }
-                            onRefresh()
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-
-                    else -> TextButton(
-                        text = "更新",
-                        enabled = !app.busy,
-                        onClick = {
-                            runCatching { Egbox.updateApp(ctx, app.id) }
-                            onRefresh()
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-                if (app.login.isNotBlank() || app.installed) {
-                    TextButton(
-                        text = "登录",
-                        enabled = app.installed && !app.busy,
-                        onClick = {
-                            runCatching { Egbox.loginApp(ctx, app.id) }
-                            onRefresh()
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
+                Button(
+                    onClick = {
+                        runCatching { Egbox.updateApp(ctx, app.id) }
+                        onRefresh()
+                    },
+                    enabled = !app.busy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("更新")
                 }
                 TextButton(
                     text = "运行",
-                    enabled = app.installed && !app.busy,
+                    enabled = !app.busy,
                     onClick = {
-                        val cmd = runCatching { Egbox.runAppCommand(ctx, app.id) }.getOrDefault("")
-                        launchTerminal(ctx, cmd.ifBlank { app.id })
+                        Egbox.runApp(ctx, app.id) {
+                            onLogin()
+                        }
                     },
                     modifier = Modifier.weight(1f),
                 )
-                if (app.installed) {
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    text = "登录",
+                    enabled = !app.busy,
+                    onClick = onLogin,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = "卸载",
+                    enabled = !app.busy,
+                    onClick = onUninstall,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        runCatching { Egbox.installApp(ctx, app.id) }
+                        onRefresh()
+                    },
+                    enabled = !app.busy,
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("安装")
+                }
+                if (app.login.isNotBlank()) {
                     TextButton(
-                        text = "卸载",
-                        enabled = !app.busy,
-                        onClick = onUninstall,
+                        text = "登录",
+                        enabled = false,
+                        onClick = {},
                         modifier = Modifier.weight(1f),
                     )
                 }
@@ -301,7 +469,7 @@ private fun AppItemCard(
 }
 
 @Composable
-private fun CustomAppCard(
+private fun CustomAppForm(
     ctx: Context,
     onDone: () -> Unit,
 ) {
@@ -310,43 +478,79 @@ private fun CustomAppCard(
     val runState = rememberTextFieldState("")
     val loginState = rememberTextFieldState("")
     var error by remember { mutableStateOf("") }
+    val colors = MiuixTheme.colorScheme
 
-    Card(Modifier.padding(horizontal = 12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text("自定义 CLI", style = MiuixTheme.textStyles.title2)
-            TextField(state = nameState, label = "名称", useLabelAsPlaceholder = true)
-            TextField(state = installState, label = "安装命令", useLabelAsPlaceholder = true)
-            TextField(state = runState, label = "运行命令", useLabelAsPlaceholder = true)
-            TextField(state = loginState, label = "登录命令（可选）", useLabelAsPlaceholder = true)
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Text("添加自定义 CLI", style = MiuixTheme.textStyles.headline1, color = colors.onBackground)
+        TextField(
+            state = nameState,
+            label = "名称",
+            useLabelAsPlaceholder = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        TextField(
+            state = installState,
+            label = "安装命令",
+            useLabelAsPlaceholder = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        TextField(
+            state = runState,
+            label = "运行命令",
+            useLabelAsPlaceholder = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        TextField(
+            state = loginState,
+            label = "登录命令（可选）",
+            useLabelAsPlaceholder = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
 
-            if (error.isNotBlank()) {
-                Text(
-                    error,
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.onBackgroundVariant,
-                )
-            }
+        if (error.isNotBlank()) {
+            Text(
+                text = error,
+                style = MiuixTheme.textStyles.body2,
+                color = colors.onSurfaceVariantActions,
+            )
+        }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(text = "取消", onClick = onDone, modifier = Modifier.weight(1f))
-                TextButton(
-                    text = "保存",
-                    onClick = {
-                        val name = nameState.text.trim().toString()
-                        val install = installState.text.trim().toString()
-                        val run = runState.text.trim().toString()
-                        val login = loginState.text.trim().toString()
-                        if (name.isBlank() || install.isBlank() || run.isBlank()) {
-                            error = "名称、安装命令、运行命令必填"
-                            return@TextButton
-                        }
-                        runCatching {
-                            Egbox.addCustomApp(ctx, name, install, run, login)
-                        }.onFailure { error = it.message ?: "保存失败" }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            TextButton(
+                text = "取消",
+                onClick = onDone,
+                modifier = Modifier.weight(1f),
+            )
+            Button(
+                onClick = {
+                    val name = nameState.text.trim().toString()
+                    val install = installState.text.trim().toString()
+                    val run = runState.text.trim().toString()
+                    val login = loginState.text.trim().toString()
+                    if (name.isBlank() || install.isBlank() || run.isBlank()) {
+                        error = "名称、安装命令、运行命令必填"
+                        return@Button
+                    }
+                    error = ""
+                    runCatching {
+                        Egbox.addCustomApp(ctx, name, install, run, login)
+                    }.onSuccess {
                         onDone()
-                    },
-                    modifier = Modifier.weight(1f),
-                )
+                    }.onFailure {
+                        error = it.message ?: "保存失败"
+                    }
+                },
+                modifier = Modifier.weight(1f),
+            ) {
+                Text("保存")
             }
         }
     }
@@ -359,4 +563,244 @@ private fun runtimeLabel(runtime: String): String = when (runtime.lowercase()) {
     "python", "pipx", "pip" -> "Python"
     "script" -> "脚本"
     else -> runtime
+}
+/**
+ * 登录弹窗：点击「登录」后立即在手机屏幕中央显示进度，二维码生成后直接铺在弹窗里。
+ * 二维码会自动保存一份到相册 Pictures/EGBox，长按二维码可再次保存并给出 Toast 反馈。
+ */
+@Composable
+private fun LoginQrDialog(
+    appId: String,
+    appName: String,
+    loginResult: JSONObject?,
+    baselineJson: String,
+    onRetry: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+
+    // 弹窗自行高频轮询 apps.json 中的 loginResult（600ms），不再依赖外层 1.5s 快照，
+    // 也不受 baseline 字符串比对影响，重试或旧状态残留都不会卡死。
+    var polled by remember(appId) { mutableStateOf(loginResult) }
+    var retryTick by remember(appId) { mutableStateOf(0) }
+    var elapsedSec by remember(appId) { mutableStateOf(0L) }
+
+    LaunchedEffect(appId, retryTick) {
+        val t0 = System.currentTimeMillis()
+        while (true) {
+            val st = withContext(Dispatchers.IO) {
+                runCatching { Egbox.loginState(ctx, appId) }.getOrNull()
+            }
+            val lr = st?.optJSONObject("loginResult")
+            if (lr != null) polled = lr
+            elapsedSec = (System.currentTimeMillis() - t0) / 1000
+            delay(600)
+        }
+    }
+
+    val effective = polled ?: loginResult
+    val qrPath = effective?.optStr("qrPath").orEmpty()
+    val pending = effective?.optBool("pending") == true
+    val ok = effective?.optBool("ok") == true && !pending
+    val error = effective?.optStr("error").orEmpty()
+    val message = effective?.optStr("message").orEmpty()
+
+    var bitmap by remember(qrPath) { mutableStateOf<ImageBitmap?>(null) }
+    var autoSaved by remember(qrPath) { mutableStateOf("") }
+    var pressedSaved by remember(qrPath) { mutableStateOf("") }
+
+    LaunchedEffect(qrPath) {
+        bitmap = if (qrPath.isBlank()) null else withContext(Dispatchers.IO) {
+            runCatching { BitmapFactory.decodeFile(qrPath)?.asImageBitmap() }.getOrNull()
+        }
+        if (qrPath.isNotBlank()) {
+            autoSaved = withContext(Dispatchers.IO) {
+                runCatching {
+                    Egbox.saveQrToPictures(ctx, qrPath, "${appId}_login_qr.png")
+                }.getOrDefault("")
+            }
+        }
+    }
+
+    // 仅在真正登录完成（ok 且非 pending）时自动关闭；出码待扫阶段绝不关闭。
+    LaunchedEffect(ok) {
+        if (ok) {
+            delay(1500)
+            onDismiss()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false),
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .background(MiuixTheme.colorScheme.surfaceContainer)
+                    .padding(20.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    text = "$appName 登录",
+                    style = MiuixTheme.textStyles.headline1,
+                    color = MiuixTheme.colorScheme.onSurfaceContainer,
+                )
+
+                val bmp = bitmap
+                when {
+                    bmp != null && !ok -> {
+                        Box(
+                            modifier = Modifier
+                                .size(272.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White)
+                                .padding(12.dp)
+                                .pointerInput(qrPath, appId) {
+                                    detectTapGestures(
+                                        onLongPress = {
+                                            scope.launch {
+                                                val saved = withContext(Dispatchers.IO) {
+                                                    runCatching {
+                                                        Egbox.saveQrToPictures(
+                                                            ctx, qrPath, "${appId}_login_qr.png"
+                                                        )
+                                                    }.getOrNull()
+                                                }
+                                                if (saved != null) {
+                                                    pressedSaved = saved
+                                                    Toast.makeText(ctx, "已保存到 $saved", Toast.LENGTH_SHORT).show()
+                                                } else {
+                                                    Toast.makeText(ctx, "保存失败，请重试", Toast.LENGTH_SHORT).show()
+                                                }
+                                            }
+                                        }
+                                    )
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Image(
+                                bitmap = bmp,
+                                contentDescription = "登录二维码",
+                                modifier = Modifier.fillMaxSize(),
+                                contentScale = ContentScale.Fit,
+                            )
+                        }
+                        Text(
+                            text = message.ifBlank { "请用手机扫描二维码，有效期约 60 秒" },
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceContainer,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "长按二维码可保存到相册",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                        val savedPath = pressedSaved.ifBlank { autoSaved }
+                        if (savedPath.isNotBlank()) {
+                            Text(
+                                text = "已保存到 $savedPath",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+
+                    ok -> {
+                        Text(
+                            text = "登录成功",
+                            style = MiuixTheme.textStyles.headline1,
+                            color = MiuixTheme.colorScheme.primary,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = message.ifBlank { "已为你完成登录" },
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceContainer,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "窗口将在片刻后自动关闭",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        )
+                    }
+
+                    error.isNotBlank() -> {
+                        Text(
+                            text = error,
+                            style = MiuixTheme.textStyles.body2,
+                            color = Color(0xFFD32F2F),
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "已自动检测容器与运行环境；可点击下方「重新获取」立即重试。",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+
+                    else -> {
+                        CircularProgressIndicator(modifier = Modifier.size(42.dp))
+                        Text(
+                            text = message.ifBlank { "正在生成登录二维码…" },
+                            style = MiuixTheme.textStyles.body2,
+                            color = MiuixTheme.colorScheme.onSurfaceContainer,
+                            textAlign = TextAlign.Center,
+                        )
+                        Text(
+                            text = "正常约 7~20 秒出码，过期自动换新（已等待 $elapsedSec 秒）",
+                            style = MiuixTheme.textStyles.footnote1,
+                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                            textAlign = TextAlign.Center,
+                        )
+                        if (elapsedSec >= 40) {
+                            Text(
+                                text = "若长时间未出二维码，可点击下方「重新获取」重新发起",
+                                style = MiuixTheme.textStyles.footnote1,
+                                color = MiuixTheme.colorScheme.primary,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (!ok) {
+                        TextButton(
+                            text = "重新获取",
+                            onClick = {
+                                polled = JSONObject()
+                                    .put("ok", false).put("pending", false).put("qrPath", "")
+                                    .put("message", "正在重新发起登录…").put("error", "")
+                                retryTick += 1
+                                onRetry()
+                            },
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                    TextButton(
+                        text = if (ok) "完成" else "关闭",
+                        onClick = onDismiss,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
+            }
+        }
+    }
 }

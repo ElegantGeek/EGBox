@@ -455,10 +455,7 @@ object Gate {
                 label = "使用情况访问"
             }
             "shizuku" -> {
-                // 无独立 Shizuku 入口时回落应用详情，由用户在列表里找 Shizuku 授权。
-                i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
-                    .setData(Uri.parse("package:${c.packageName}"))
-                label = "应用详情（Shizuku 授权）"
+                return ShizukuGate.requestPermission(c)
             }
             "apps" -> {
                 i = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS)

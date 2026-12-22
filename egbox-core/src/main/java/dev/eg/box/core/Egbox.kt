@@ -36,6 +36,8 @@ object Egbox {
         try {
             appContext = app.applicationContext
             EgLog.open(app)
+            // 升级清理：立刻停掉旧版遗留的「EGBox 桥服务」前台通知与渠道，只保留 EGK 保活通知
+            cleanupLegacyBridgeNotification(app)
             // Persisted keep-alive switch (default off until the user enables it in Settings).
             val prefs = app.getSharedPreferences("egbox", Context.MODE_PRIVATE)
             val controller = object : EgkConfig.EnabledController {
@@ -46,9 +48,7 @@ object Egbox {
             }
             val config = EgkConfig.Builder()
                 .useBuiltInService()
-                .notificationTitle("EGBox 保活")
-                .notificationActionLabel("停止保活")
-                .contentProvider { "EGBox 后台保活运行中" }
+                .projectName("EGBox")
                 .enabledController(controller)
                 .build()
             Egk.init(app, config)
@@ -70,9 +70,26 @@ object Egbox {
 
     // ------------------------------------------------------------ 服务
 
-    fun startServer(ctx: Context) = EgboxService.start(ctx)
+    /** 启动桥：直接进程内运行 EGM/REST，不再拉起独立 FGS，不再发第二条常驻通知。 */
+    fun startServer(ctx: Context) {
+        cleanupLegacyBridgeNotification(ctx)
+        EgboxServer.start(ctx)
+    }
 
-    fun stopServer(ctx: Context) = EgboxService.stop(ctx)
+    fun stopServer(ctx: Context) = EgboxServer.stop(ctx)
+
+    private fun cleanupLegacyBridgeNotification(ctx: Context) {
+        try {
+            ctx.stopService(Intent().setClassName(ctx.packageName, "dev.eg.box.core.EgboxService"))
+        } catch (_: Throwable) {}
+        try {
+            val nm = ctx.getSystemService(Context.NOTIFICATION_SERVICE) as android.app.NotificationManager
+            nm.cancel(4100)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                nm.deleteNotificationChannel("egbox_bridge")
+            }
+        } catch (_: Throwable) {}
+    }
 
     fun isServerRunning(ctx: Context): Boolean = EgboxServer.isRunning()
 
@@ -81,9 +98,12 @@ object Egbox {
 
     /** 给 AI 的连接提示词：端点、令牌、自查顺序、权限引导。 */
     fun aiPrompt(ctx: Context): String {
+        // EGM 0.2.0 规范：优先直接使用 EgmClientPrompt.build(server) 生成的官方提示词
+        val sdkPrompt = EgboxServer.clientPrompt
+        if (sdkPrompt.isNotBlank()) return sdkPrompt
         val token = EgboxServer.getToken(ctx)
-        val mcp = "http://127.0.0.1:${if (EgboxServer.mcpPort > 0) EgboxServer.mcpPort else 8788}/mcp"
-        val rest = "http://127.0.0.1:${if (EgboxServer.restPort > 0) EgboxServer.restPort else 8789}"
+        val mcp = "http://127.0.0.1:${if (EgboxServer.mcpPort > 0) EgboxServer.mcpPort else 7787}/mcp"
+        val rest = "http://127.0.0.1:${if (EgboxServer.restPort > 0) EgboxServer.restPort else 7788}"
         return buildString {
             append("你正在通过 EGBox 本地桥控制这台 Android 设备。\n")
             append("MCP 端点：$mcp\n")
@@ -157,7 +177,18 @@ object Egbox {
 
     fun uninstallApp(ctx: Context, id: String) = AppInstaller.uninstall(ctx, id)
 
-    fun loginApp(ctx: Context, id: String) = AppInstaller.login(ctx, id)
+    fun loginApp(ctx: Context, id: String, force: Boolean = false) = AppInstaller.login(ctx, id, force)
+
+    fun cancelLoginApp(ctx: Context, id: String) = AppInstaller.cancelLogin(ctx, id)
+
+    fun loginState(ctx: Context, id: String): JSONObject = AppInstaller.loginState(ctx, id)
+
+    /** 无头后台运行应用（不打开 TermuxActivity），必要时通过 [onNeedLogin] 回调通知 UI 打开登录弹窗。 */
+    fun runApp(ctx: Context, id: String, onNeedLogin: (() -> Unit)? = null) =
+        AppInstaller.runApp(ctx, id, onNeedLogin)
+
+    fun saveQrToPictures(ctx: Context, srcPath: String, fileName: String): String =
+        QrStore.saveToPictures(ctx, srcPath, fileName)
 
     fun runAppCommand(ctx: Context, id: String): String = AppInstaller.runCommand(ctx, id)
 
@@ -207,7 +238,10 @@ object Egbox {
     /** 组装契约 §5 的 snapshot JSON。 */
     fun snapshotJson(ctx: Context): String {
         val root = JSONObject()
-        root.put("version", "1.0.1-egbox")
+        val versionName = runCatching {
+            ctx.packageManager.getPackageInfo(ctx.packageName, 0).versionName
+        }.getOrNull() ?: "1.0.3-egbox"
+        root.put("version", versionName)
         root.put("pkg", PKG)
         root.put("prefix", PREFIX)
 
@@ -237,8 +271,8 @@ object Egbox {
             .put("error", EgboxServer.lastError)
             .put("mcpPort", EgboxServer.mcpPort)
             .put("restPort", EgboxServer.restPort)
-            .put("mcpUrl", "http://127.0.0.1:${EgboxServer.mcpPort.coerceAtLeast(8787)}/mcp")
-            .put("restUrl", "http://127.0.0.1:${EgboxServer.restPort.coerceAtLeast(8788)}")
+            .put("mcpUrl", "http://127.0.0.1:${EgboxServer.mcpPort.coerceAtLeast(7787)}/mcp")
+            .put("restUrl", "http://127.0.0.1:${EgboxServer.restPort.coerceAtLeast(7788)}")
             .put("token", EgboxServer.getToken(ctx))
             .put("prompt", aiPrompt(ctx))
             .put("tools", EgboxTools.TOTAL_TOOLS)
@@ -250,7 +284,7 @@ object Egbox {
             .put("root", JSONObject()
                 .put("granted", Gate.rootCachedOrProbe())
                 .put("detail", Gate.rootDetailCached(ctx)))
-            .put("shizuku", false)
+            .put("shizuku", ShizukuGate.isGranted())
             .put("notif", Gate.notifEnabled(ctx))
             .put("batteryIgnored", Gate.batteryIgnored(ctx))
             .put("usage", Gate.usageGranted(ctx))
@@ -270,7 +304,19 @@ object Egbox {
     }
 
     fun toastEvent(msg: String) {
-        try { toastListener?.invoke(msg) } catch (_: Throwable) {}
+        try {
+            val l = toastListener
+            if (l != null) {
+                l.invoke(msg)
+                return
+            }
+            val ctx = appContext ?: return
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                try {
+                    android.widget.Toast.makeText(ctx, msg, android.widget.Toast.LENGTH_LONG).show()
+                } catch (_: Throwable) {}
+            }
+        } catch (_: Throwable) {}
     }
 
     fun setToastListener(listener: ((String) -> Unit)?) {

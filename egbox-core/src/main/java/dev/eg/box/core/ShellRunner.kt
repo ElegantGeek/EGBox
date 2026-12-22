@@ -124,4 +124,26 @@ object ShellRunner {
         gobbler.join(2000)
         return Result(proc.exitValue(), out.toString().trimEnd())
     }
+
+    /**
+     * 启动长驻后台进程（不等待退出，调用方负责持续 drain inputStream 并管理生命周期）。
+     * 环境变量与 [run] 完全一致；用于无头运行 App，绝不打开 TermuxActivity。
+     */
+    fun startProcess(ctx: Context, cmd: String): Process {
+        val prefix = prefix(ctx).absolutePath
+        val bash = File(prefix, "bin/bash").absolutePath
+        val env = buildEnv(ctx)
+        val finalCmd = if (rootMode(ctx)) {
+            val exports = env.entries.joinToString(" ") { (k, v) ->
+                "export ${k}=${shQuote(v)}"
+            }
+            "su -c ${shQuote("$exports; $cmd")}"
+        } else {
+            cmd
+        }
+        val pb = ProcessBuilder(bash, "-l", "-c", finalCmd)
+        pb.redirectErrorStream(true)
+        env.forEach { (k, v) -> pb.environment()[k] = v }
+        return pb.start()
+    }
 }

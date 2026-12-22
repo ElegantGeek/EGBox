@@ -8,7 +8,7 @@ set -u
 export HOME=/root
 export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 
-APT_PACKAGES="qemu-user-static ca-certificates curl xz-utils git python3 python3-pip python3-venv unzip tar gzip bzip2 file"
+APT_PACKAGES="qemu-user-static ca-certificates curl xz-utils git python3 python3-pip python3-venv unzip tar gzip bzip2 file libc6:amd64 libgnutls30:amd64 libgcrypt20:amd64 libstdc++6:amd64"
 
 log() { printf '[bootstrap] %s\n' "$*"; }
 fail() { printf '[bootstrap][error] %s\n' "$*" >&2; exit 1; }
@@ -26,6 +26,7 @@ SRC
 
 apt_update_ok() { apt-get update -y $APT_OPTS; }
 
+dpkg --add-architecture amd64 >/dev/null 2>&1 || true
 log "apt-get update"
 if ! apt_update_ok; then
     log "当前 Debian 源 update 失败，依次回退镜像重试"
@@ -61,6 +62,15 @@ if ! DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_OPTS $APT_PACKAGES; 
     fi
 fi
 
+# x86_64 TTNet 网络库（libsscronet.so 依赖）与 qemu 子进程转发 shim（豆包 CLI 等 x86_64 程序）
+if ! DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_OPTS libnss3:amd64 libnspr4:amd64 libglib2.0-0t64:amd64; then
+    DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_OPTS libnss3:amd64 libnspr4:amd64 libglib2.0-0:amd64 || \
+        log "警告：部分 x86_64 网络库预装失败（登录/运行时会自动重试补齐）"
+fi
+if [ -f /mnt/egbox/bin/eg_qemu_compat.py ]; then
+    python3 /mnt/egbox/bin/eg_qemu_compat.py --ensure-only || log "警告：qemu 转发组件预置未完成（登录时会自动重试）"
+fi
+
 # pipx：优先 apt 包，失败则 pip 兜底（不阻断，后面校验会报）
 if ! DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_OPTS pipx 2>/dev/null; then
     log "apt 无 pipx 包，尝试 pip 安装 pipx"
@@ -72,21 +82,37 @@ fi
 NODE_DIR=/opt/egnode
 NODE_VERSION_MAJOR=24
 
+node_url_ok() {
+    curl -fsSL -m 20 -r 0-1023 -o /dev/null "$1" >/dev/null 2>&1
+}
+
 fetch_node_tarball() {
-    # 输出 tarball 文件名到 stdout；依次尝试 npmmirror 与 nodejs.org 镜像索引
-    local index
+    # 输出 tarball 文件名到 stdout；先列出候选版本，再对真实文件做 range 探测，403/404 立即换源
+    local index name url ver
     for index in \
         "https://npmmirror.com/mirrors/node/latest-v${NODE_VERSION_MAJOR}.x/" \
-        "https://mirrors.ustc.edu.cn/node/latest-v${NODE_VERSION_MAJOR}.x/" \
+        "https://mirrors.aliyun.com/nodejs-release/latest-v${NODE_VERSION_MAJOR}.x/" \
         "https://nodejs.org/dist/latest-v${NODE_VERSION_MAJOR}.x/"; do
-        local name
         name="$(curl -fsSL -m 20 "$index" 2>/dev/null \
             | grep -oE "node-v${NODE_VERSION_MAJOR}\.[0-9]+\.[0-9]+-linux-arm64\.tar\.xz" \
             | head -1 || true)"
-        if [ -n "$name" ]; then
-            printf '%s' "$index$name"
+        [ -n "$name" ] || continue
+        url="${index}${name}"
+        if node_url_ok "$url"; then
+            printf '%s' "$url"
             return 0
         fi
+        case "$index" in
+            https://npmmirror.com/mirrors/node/*)
+                ver="${name#node-}"; ver="${ver%%-*}"
+                url="https://cdn.npmmirror.com/binaries/node/${ver}/${name}"
+                if node_url_ok "$url"; then
+                    printf '%s' "$url"
+                    return 0
+                fi
+                ;;
+        esac
+        log "Node 镜像不可用，换下一个：$url" >&2
     done
     return 1
 }
@@ -123,11 +149,11 @@ record() { # record <key> <command...>
     local out
     out="$("$@" 2>/dev/null | head -1 || true)"
     log "$key = $out"
-    versions="$(printf '%s' "$versions" | python3 -c '
+    versions="$(printf '%s' "$versions" | VK="$key" VV="$out" python3 -c '
 import sys,json,os
 d=json.load(sys.stdin)
 d[os.environ["VK"]]=os.environ["VV"]
-print(json.dumps(d))' VK="$key" VV="$out")"
+print(json.dumps(d))')"
 }
 
 missing=0

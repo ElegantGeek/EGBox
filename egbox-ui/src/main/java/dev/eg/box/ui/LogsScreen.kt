@@ -4,11 +4,11 @@ import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.text.input.TextFieldState
 import androidx.compose.foundation.text.input.rememberTextFieldState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -21,29 +21,34 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.elegantgeek.egui.ext.EgCardRow
 import com.elegantgeek.egui.ext.LocalEgPopupDeck
 import dev.eg.box.core.Egbox
-import org.json.JSONArray
-import org.json.JSONObject
-import top.yukonga.miuix.kmp.basic.Card
-import top.yukonga.miuix.kmp.basic.Scaffold
-import top.yukonga.miuix.kmp.basic.Text
-import top.yukonga.miuix.kmp.basic.TextButton
-import top.yukonga.miuix.kmp.basic.TextField
-import top.yukonga.miuix.kmp.basic.TopAppBar
-import top.yukonga.miuix.kmp.theme.MiuixTheme
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import top.yukonga.miuix.kmp.basic.BasicComponent
+import top.yukonga.miuix.kmp.basic.CircularProgressIndicator
+import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.basic.TextButton
+import top.yukonga.miuix.kmp.basic.TextField
+import top.yukonga.miuix.kmp.theme.MiuixTheme
 
+/**
+ * 日志页：统计 / 现场结论 / 筛选 / 操作 / 日志记录，统一用 demo 的分组卡片 + SmallTitle 排布。
+ * 数据仍走 Egbox.logQuery / logStats / logTriage / logExport / logClear。
+ */
 @Composable
 internal fun LogsScreen(ctx: Context) {
     val deck = LocalEgPopupDeck.current
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
+    val colors = MiuixTheme.colorScheme
 
     var stats by remember { mutableStateOf<JSONObject?>(null) }
     var triage by remember { mutableStateOf<JSONObject?>(null) }
@@ -109,163 +114,224 @@ internal fun LogsScreen(ctx: Context) {
 
     LaunchedEffect(Unit) { refreshAll() }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = "日志",
-                actions = {
-                    TextButton(text = "刷新", enabled = !busy, onClick = { refreshAll() })
-                },
-            )
+    EgPage(
+        title = "日志",
+        subtitle = "EGLC 结构化运行日志",
+        actions = {
+            TopBarTextAction(text = "刷新", enabled = !busy, onClick = { refreshAll() })
         },
-    ) { innerPadding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxWidth(),
-            contentPadding = innerPadding,
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item { StatsCard(stats = stats, dir = stats?.optStr("dir").orEmpty()) }
+    ) {
+        item { EgGroupTitle("统计") }
+        item {
+            EgCardGroup {
+                StatsCard(stats = stats, dir = stats?.optStr("dir").orEmpty())
+            }
+        }
 
-            item { TriageCard(triage = triage, expanded = triageExpanded, onToggle = { triageExpanded = !triageExpanded }) }
+        item { EgGroupTitle("现场结论") }
+        item {
+            EgCardGroup {
+                TriageCard(
+                    triage = triage,
+                    expanded = triageExpanded,
+                    onToggle = { if (triage != null) triageExpanded = !triageExpanded },
+                )
+            }
+        }
 
-            item {
-                Card(Modifier.padding(horizontal = 12.dp)) {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip("全部", kind == "", Modifier.weight(1f)) { kind = "" }
-                            FilterChip("事件", kind == "event", Modifier.weight(1f)) { kind = "event" }
-                            FilterChip("诊断", kind == "diag", Modifier.weight(1f)) { kind = "diag" }
+        item { EgGroupTitle("筛选") }
+        item {
+            EgCardGroup {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        SegChip("全部", kind == "", Modifier.weight(1f)) {
+                            kind = ""
+                            runQuery(null, false)
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            FilterChip("全部级别", minLevel == "", Modifier.weight(1f)) { minLevel = "" }
-                            FilterChip("错误及以上", minLevel == "error", Modifier.weight(1f)) { minLevel = "error" }
+                        SegChip("事件", kind == "event", Modifier.weight(1f)) {
+                            kind = "event"
+                            runQuery(null, false)
                         }
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            TextField(
-                                state = keywordState,
-                                label = "关键词",
-                                useLabelAsPlaceholder = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                            TextButton(
-                                text = "搜索",
-                                onClick = {
-                                    keyword = keywordState.text.trim().toString()
-                                    runQuery(null, false)
-                                },
-                            )
+                        SegChip("诊断", kind == "diag", Modifier.weight(1f)) {
+                            kind = "diag"
+                            runQuery(null, false)
                         }
                     }
-                }
-            }
-
-            item {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    TextButton(
-                        text = "导出日志",
-                        enabled = !busy,
-                        onClick = {
-                            scope.launch(Dispatchers.IO) {
-                                val res = runCatching { JSONObject(Egbox.logExport(ctx)) }.getOrNull()
-                                val ok = res?.optBool("ok") == true
-                                val path = res?.optStr("path").orEmpty()
-                                val count = res?.optLong("count", 0L) ?: 0L
-                                withContext(Dispatchers.Main) {
-                                    deck?.push(
-                                        title = if (ok) "日志已导出" else "导出失败",
-                                        subtitle = if (ok) "可在导出目录查看 JSONL 文件" else (res?.optStr("error").orEmpty()),
-                                        rows = listOf(
-                                            EgCardRow(title = "路径", subtitle = path.ifBlank { "—" }),
-                                            EgCardRow(title = "记录数", subtitle = count.toString()),
-                                        ),
-                                        confirmText = "完成",
-                                    )
-                                }
-                            }
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        text = "复制当前页",
-                        enabled = records.isNotEmpty(),
-                        onClick = {
-                            val text = records.joinToString("\n") { rec ->
-                                "${formatNs(rec.optLong("ts_ns"))} [${rec.optStr("level")}] ${rec.optStr("action")} ${rec.optStr("message")}"
-                            }
-                            clipboard.setText(AnnotatedString(text))
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                    TextButton(
-                        text = "清空日志",
-                        enabled = !busy,
-                        onClick = {
-                            deck?.push(
-                                title = "清空日志？",
-                                subtitle = "将删除本机全部 EGLC 分段记录，不可恢复。",
-                                rows = listOf(EgCardRow(title = "EGBox 日志", subtitle = "清空后仅保留新写入记录")),
-                                cancelText = "取消",
-                                confirmText = "清空",
-                                onConfirm = {
-                                    scope.launch(Dispatchers.IO) {
-                                        runCatching { Egbox.logClear(ctx) }
-                                        withContext(Dispatchers.Main) { refreshAll() }
-                                    }
-                                },
-                            )
-                        },
-                        modifier = Modifier.weight(1f),
-                    )
-                }
-            }
-
-            if (errorMsg.isNotBlank()) {
-                item {
-                    Text(
-                        errorMsg,
-                        modifier = Modifier.padding(horizontal = 16.dp),
-                        style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.onBackgroundVariant,
-                    )
-                }
-            }
-
-            if (records.isEmpty() && !busy) {
-                item {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(32.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text(
-                            "暂无日志，启动桥服务或操作后会在此出现。",
-                            style = MiuixTheme.textStyles.body2,
-                            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                        SegChip("全部级别", minLevel == "", Modifier.weight(1f)) {
+                            minLevel = ""
+                            runQuery(null, false)
+                        }
+                        SegChip("错误及以上", minLevel == "error", Modifier.weight(1f)) {
+                            minLevel = "error"
+                            runQuery(null, false)
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        TextField(
+                            state = keywordState,
+                            label = "关键词",
+                            useLabelAsPlaceholder = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TextButton(
+                            text = "搜索",
+                            onClick = {
+                                keyword = keywordState.text.trim().toString()
+                                runQuery(null, false)
+                            },
                         )
                     }
                 }
             }
+        }
 
-            items(records, key = { it.optLong("seq", it.hashCode().toLong()) }) { rec ->
+        item { EgGroupTitle("操作") }
+        item {
+            EgCardGroup {
+                BasicComponent(
+                    title = "导出日志",
+                    summary = "导出为 JSONL 文件到导出目录",
+                    enabled = !busy,
+                    endActions = { ChevronIcon(enabled = !busy, modifier = Modifier.align(Alignment.CenterVertically)) },
+                    onClick = {
+                        scope.launch(Dispatchers.IO) {
+                            val res = runCatching { JSONObject(Egbox.logExport(ctx)) }.getOrNull()
+                            val ok = res?.optBool("ok") == true
+                            val path = res?.optStr("path").orEmpty()
+                            val count = res?.optLong("count", 0L) ?: 0L
+                            withContext(Dispatchers.Main) {
+                                deck?.push(
+                                    title = if (ok) "日志已导出" else "导出失败",
+                                    subtitle = if (ok) "可在导出目录查看 JSONL 文件" else res?.optStr("error").orEmpty(),
+                                    rows = listOf(
+                                        EgCardRow(title = "路径", subtitle = path.ifBlank { "—" }),
+                                        EgCardRow(title = "记录数", subtitle = count.toString()),
+                                    ),
+                                    confirmText = "完成",
+                                )
+                            }
+                        }
+                    },
+                )
+                BasicComponent(
+                    title = "复制当前页",
+                    summary = if (records.isEmpty()) "当前筛选结果为空" else "复制当前筛选结果 ${records.size} 条",
+                    enabled = records.isNotEmpty(),
+                    endActions = { ChevronIcon(enabled = records.isNotEmpty(), modifier = Modifier.align(Alignment.CenterVertically)) },
+                    onClick = {
+                        val text = records.joinToString("\n") { rec ->
+                            "${formatNs(rec.optLong("ts_ns"))} [${rec.optStr("level")}] ${rec.optStr("action")} ${rec.optStr("message")}"
+                        }
+                        clipboard.setText(AnnotatedString(text))
+                    },
+                )
+                BasicComponent(
+                    title = "清空日志",
+                    summary = "删除本机全部 EGLC 分段记录，不可恢复",
+                    enabled = !busy,
+                    endActions = { ChevronIcon(enabled = !busy, modifier = Modifier.align(Alignment.CenterVertically)) },
+                    onClick = {
+                        deck?.push(
+                            title = "清空日志？",
+                            subtitle = "将删除本机全部 EGLC 分段记录，不可恢复。",
+                            rows = listOf(EgCardRow(title = "EGBox 日志", subtitle = "清空后仅保留新写入记录")),
+                            cancelText = "取消",
+                            confirmText = "清空",
+                            onConfirm = {
+                                scope.launch(Dispatchers.IO) {
+                                    runCatching { Egbox.logClear(ctx) }
+                                    withContext(Dispatchers.Main) { refreshAll() }
+                                }
+                            },
+                        )
+                    },
+                )
+            }
+        }
+
+        item { EgGroupTitle("日志记录 · ${records.size} 条") }
+
+        if (errorMsg.isNotBlank()) {
+            item {
+                Text(
+                    text = errorMsg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 28.dp, vertical = 6.dp),
+                    style = MiuixTheme.textStyles.body2,
+                    color = colors.onSurfaceVariantActions,
+                )
+            }
+        }
+
+        if (records.isEmpty() && !busy) {
+            item {
+                EgCardGroup {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text("暂无日志", style = MiuixTheme.textStyles.headline1, color = colors.onBackground)
+                        Text(
+                            "启动桥服务或操作后会在此出现。",
+                            style = MiuixTheme.textStyles.body2,
+                            color = colors.onSurfaceVariantSummary,
+                        )
+                    }
+                }
+            }
+        }
+
+        items(
+            items = records,
+            key = { rec -> rec.optLong("seq", rec.hashCode().toLong()) },
+        ) { rec ->
+            EgCardGroup {
                 LogRecordRow(rec)
             }
+        }
 
-            if (nextCursor != null) {
-                item {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        horizontalArrangement = Arrangement.Center,
-                    ) {
-                        TextButton(text = "加载更多", enabled = !busy, onClick = { runQuery(nextCursor, true) })
-                    }
+        if (busy && records.isNotEmpty()) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 12.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    CircularProgressIndicator(progress = null, strokeWidth = 2.dp, size = 22.dp)
+                }
+            }
+        }
+
+        if (nextCursor != null) {
+            item {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                ) {
+                    TextButton(text = "加载更多", enabled = !busy, onClick = { runQuery(nextCursor, true) })
                 }
             }
         }
@@ -274,85 +340,126 @@ internal fun LogsScreen(ctx: Context) {
 
 @Composable
 private fun StatsCard(stats: JSONObject?, dir: String) {
-    val st = stats ?: JSONObject()
-    val inner = if (st.has("stats") && !st.isNull("stats")) st.optJSONObject("stats") ?: st else st
-    Card(Modifier.padding(horizontal = 12.dp)) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text("统计", style = MiuixTheme.textStyles.title2)
-            InfoRow("记录数", inner.optLong("records", 0L).toString())
-            InfoRow("占用", formatBytes(inner.optLong("bytes", 0L)), mono = true)
-            InfoRow("分段数", inner.optInt("segments", 0).toString())
-            InfoRow("丢弃数", inner.optLong("dropped", 0L).toString())
-            if (dir.isNotBlank()) {
-                Text(dir, style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
-            }
-        }
+    val inner = stats?.let { st ->
+        if (st.has("stats") && !st.isNull("stats")) st.optJSONObject("stats") ?: st else st
+    } ?: JSONObject()
+    val dirValue = dir.ifBlank { inner.optStr("dir") }
+
+    PrefValue("记录数", inner.optLong("records", 0L).toString())
+    PrefValue("占用空间", formatBytes(inner.optLong("bytes", 0L)))
+    PrefValue("分段数", inner.optInt("segments", 0).toString())
+    PrefValue("丢弃数", inner.optLong("dropped", 0L).toString())
+    if (dirValue.isNotBlank()) {
+        PrefInfo(title = "日志目录", summary = dirValue, mono = true)
     }
 }
 
 @Composable
-private fun TriageCard(triage: JSONObject?, expanded: Boolean, onToggle: () -> Unit) {
-    if (triage == null) return
+private fun TriageCard(
+    triage: JSONObject?,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+) {
+    if (triage == null) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+        ) {
+            Text("现场结论", style = MiuixTheme.textStyles.headline1, color = MiuixTheme.colorScheme.onBackground)
+            Text(
+                "暂无现场结论数据，刷新后可查看。",
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+        }
+        return
+    }
+    val colors = MiuixTheme.colorScheme
     val coverage = triage.optJSONObject("coverage")
     val fatal = triage.optJSONArray("fatal") ?: JSONArray()
     val errors = triage.optJSONArray("errors") ?: JSONArray()
     val health = triage.optJSONObject("health")
 
-    Card(
-        Modifier.padding(horizontal = 12.dp),
-        onClick = onToggle,
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("现场结论", style = MiuixTheme.textStyles.title2)
-                Text(
-                    if (expanded) "收起" else "展开",
-                    style = MiuixTheme.textStyles.body2,
-                    color = MiuixTheme.colorScheme.primary,
-                )
-            }
+    BasicComponent(
+        title = "现场结论",
+        summary = buildString {
             if (coverage != null) {
-                InfoRow(
-                    "覆盖时段",
-                    "${formatNs(coverage.optLong("from_ns"))} ~ ${formatNs(coverage.optLong("to_ns"))}",
-                )
-                InfoRow("覆盖记录", coverage.optLong("records", 0L).toString())
+                append("覆盖 ${formatNs(coverage.optLong("from_ns"))} ~ ${formatNs(coverage.optLong("to_ns"))}")
+                append(" · ")
             }
-            InfoRow("fatal 条数", fatal.length().toString())
-            InfoRow("error 条数", errors.length().toString())
+            append("fatal ${fatal.length()} · error ${errors.length()}")
+        },
+        onClick = onToggle,
+        endActions = {
+            Text(
+                text = if (expanded) "收起" else "展开",
+                style = MiuixTheme.textStyles.body2,
+                color = colors.primary,
+                modifier = Modifier.align(Alignment.CenterVertically),
+            )
+        },
+    )
+
+    if (expanded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 16.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (coverage != null) {
+                InfoLine("覆盖时段", "${formatNs(coverage.optLong("from_ns"))} ~ ${formatNs(coverage.optLong("to_ns"))}")
+                InfoLine("覆盖记录", coverage.optLong("records", 0L).toString())
+            }
+            InfoLine("fatal 条数", fatal.length().toString())
+            InfoLine("error 条数", errors.length().toString())
             health?.let {
-                InfoRow("健康状态", it.toString().ifBlank { "—" }, mono = true)
+                InfoLine("健康状态", it.toString().ifBlank { "—" }, mono = true)
             }
-            if (expanded) {
-                RecentErrorList(title = "最近 fatal", records = fatal)
-                RecentErrorList(title = "最近 error", records = errors)
-            }
+            RecentErrorList(title = "最近 fatal", records = fatal)
+            RecentErrorList(title = "最近 error", records = errors)
         }
     }
 }
 
 @Composable
 private fun RecentErrorList(title: String, records: JSONArray) {
+    val colors = MiuixTheme.colorScheme
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Text(title, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+        Text(
+            text = title,
+            style = MiuixTheme.textStyles.body2,
+            color = colors.onSurfaceVariantSummary,
+        )
         if (records.length() == 0) {
-            Text("无", style = MiuixTheme.textStyles.footnote1, color = MiuixTheme.colorScheme.onSurfaceVariantSummary)
+            Text(
+                text = "无",
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantSummary,
+            )
         }
         for (i in 0 until records.length()) {
             val rec = records.optJSONObject(i) ?: continue
             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    MonoText(formatNs(rec.optLong("ts_ns")), color = colors.onSurfaceVariantSummary)
+                    Text(
+                        text = rec.optStr("action"),
+                        style = MiuixTheme.textStyles.body1,
+                        color = colors.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 Text(
-                    "${formatNs(rec.optLong("ts_ns"))} · ${rec.optStr("action")}",
-                    style = MiuixTheme.textStyles.body1,
-                )
-                Text(
-                    rec.optStr("message"),
+                    text = rec.optStr("message").ifBlank { "—" },
                     style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = colors.onSurfaceVariantSummary,
                     overflow = TextOverflow.Ellipsis,
                     maxLines = 2,
                 )
@@ -363,66 +470,58 @@ private fun RecentErrorList(title: String, records: JSONArray) {
 
 @Composable
 private fun LogRecordRow(rec: JSONObject) {
+    val colors = MiuixTheme.colorScheme
     val level = rec.optStr("level")
     val phase = rec.optStr("phase")
     Column(
-        Modifier
+        modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            MonoText(formatNs(rec.optLong("ts_ns")))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            MonoText(formatNs(rec.optLong("ts_ns")), color = colors.onSurfaceVariantSummary)
             Text(
-                level.ifBlank { "info" },
+                text = level.ifBlank { "info" }.uppercase(),
                 style = MiuixTheme.textStyles.footnote1,
                 color = levelTextColor(level),
+                fontWeight = FontWeight.Medium,
             )
+            Spacer(Modifier.weight(1f))
             if (phase.isNotBlank() && phase != "none") {
                 Text(
-                    phase,
+                    text = phase,
                     style = MiuixTheme.textStyles.footnote1,
-                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    color = colors.onSurfaceVariantSummary,
                 )
             }
-            Text(
-                rec.optStr("action"),
-                style = MiuixTheme.textStyles.body1,
-                overflow = TextOverflow.Ellipsis,
-                maxLines = 1,
-                modifier = Modifier.weight(1f),
-            )
         }
         Text(
-            rec.optStr("message").ifBlank { "—" },
-            style = MiuixTheme.textStyles.body2,
+            text = rec.optStr("action").ifBlank { "—" },
+            style = MiuixTheme.textStyles.headline1,
+            color = colors.onBackground,
             overflow = TextOverflow.Ellipsis,
-            maxLines = 2,
+            maxLines = 1,
+        )
+        Text(
+            text = rec.optStr("message").ifBlank { "—" },
+            style = MiuixTheme.textStyles.body2,
+            color = colors.onSurface,
+            overflow = TextOverflow.Ellipsis,
+            maxLines = 4,
         )
         val fields = rec.optJSONObject("fields")
         if (fields != null && fields.length() > 0) {
             MonoText(
-                fields.toString(),
-                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                text = fields.toString(),
+                color = colors.onSurfaceVariantSummary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
-}
-
-@Composable
-private fun FilterChip(
-    label: String,
-    selected: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit,
-) {
-    TextButton(
-        text = label,
-        onClick = onClick,
-        modifier = modifier,
-        colors = top.yukonga.miuix.kmp.basic.ButtonDefaults.textButtonColors(
-            color = if (selected) MiuixTheme.colorScheme.primaryContainer else MiuixTheme.colorScheme.surfaceContainer,
-            textColor = if (selected) MiuixTheme.colorScheme.onPrimaryContainer else MiuixTheme.colorScheme.onSurfaceVariantSummary,
-        ),
-    )
 }
