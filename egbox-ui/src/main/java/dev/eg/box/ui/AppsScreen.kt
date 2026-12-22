@@ -284,6 +284,10 @@ private fun AppItemCard(
     onUninstall: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
+    var stopRequested by remember { mutableStateOf(false) }
+    LaunchedEffect(app.runResult?.optString("message"), app.runResult?.optLong("at")) {
+        if (app.runResult?.optString("message") != "正在停止…") stopRequested = false
+    }
     val hasError = app.status == "error"
     val meta = buildList {
         if (app.vendor.isNotBlank()) add(app.vendor)
@@ -300,7 +304,9 @@ private fun AppItemCard(
                 label = when {
                     app.busy -> "处理中"
                     hasError -> "异常"
+                    app.runResult?.optString("message") == "正在停止…" -> "停止中"
                     app.runResult?.optBool("running") == true -> "运行中"
+                    app.runResult?.optBool("busy") == true -> "启动中"
                     app.installed -> "已装"
                     else -> "未装"
                 },
@@ -412,13 +418,26 @@ private fun AppItemCard(
                 ) {
                     Text("更新")
                 }
+                val isRunActive = app.runResult?.optBool("running") == true || runBusyNow
                 TextButton(
                     text = "运行",
-                    enabled = !app.busy,
+                    enabled = !app.busy && !isRunActive && !stopRequested,
                     onClick = {
+                        stopRequested = false
                         Egbox.runApp(ctx, app.id) {
                             onLogin()
                         }
+                        onRefresh()
+                    },
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = if (stopRequested || runMsg == "正在停止…") "停止中…" else "停止",
+                    enabled = !app.busy && (isRunActive || runMsg == "正在停止…") && !stopRequested && runMsg != "正在停止…",
+                    onClick = {
+                        stopRequested = true
+                        runCatching { Egbox.stopApp(ctx, app.id) }
+                        onRefresh()
                     },
                     modifier = Modifier.weight(1f),
                 )

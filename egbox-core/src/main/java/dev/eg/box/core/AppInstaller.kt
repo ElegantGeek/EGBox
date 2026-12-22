@@ -32,6 +32,12 @@ object AppInstaller {
     private val activeLoginProcs = ConcurrentHashMap<String, Process>()
     /** 无头后台运行进程表（key = appId），保持 proot 主进程存活，避免 --kill-on-exit 清理守护子进程。 */
     private val activeRuns = ConcurrentHashMap<String, Process>()
+    /** 当前运行会话的唯一标记（写入 EGBOX_RUN_TOKEN 与 runResult.runToken）。 */
+    private val activeRunTokens = ConcurrentHashMap<String, String>()
+    /** 正在执行启动流程的线程（停止时立即中断其 sleep 等待）。 */
+    private val activeRunThreads = ConcurrentHashMap<String, Thread>()
+    /** 正在执行停止的 appId 集合：阻止重复启动与旧线程回写「运行成功」。 */
+    private val stoppingRuns = ConcurrentHashMap.newKeySet<String>()
     private val mainHandler = Handler(Looper.getMainLooper())
 
     // ------------------------------------------------------------ 读取
@@ -50,7 +56,7 @@ object AppInstaller {
             val recipe = catalog.getJSONObject(i)
             val id = recipe.optString("id")
             seen.add(id)
-            out.put(mergeRecord(recipe, apps.optJSONObject(id)))
+            out.put(mergeRecord(recipe, apps.optJSONObject(id), ctx))
         }
         // 已装但目录中已不存在的条目（兜底展示）
         val keys = apps.keys()
@@ -58,13 +64,13 @@ object AppInstaller {
             val id = keys.next()
             if (!seen.contains(id)) {
                 val rec = apps.optJSONObject(id) ?: continue
-                out.put(mergeRecord(JSONObject().put("id", id), rec))
+                out.put(mergeRecord(JSONObject().put("id", id), rec, ctx))
             }
         }
         return out
     }
 
-    private fun mergeRecord(recipe: JSONObject, rec: JSONObject?): JSONObject {
+    private fun mergeRecord(recipe: JSONObject, rec: JSONObject?, ctx: Context? = null): JSONObject {
         val r = JSONObject(recipe.toString())
         val bins = recipe.optJSONArray("bins") ?: JSONArray()
         val run = if (bins.length() > 0) bins.optString(0) else recipe.optString("runCmd", "")
@@ -80,7 +86,8 @@ object AppInstaller {
         r.put("type", recipe.optString("type", ""))
         r.put("login", recipe.optJSONObject("login") ?: JSONObject())
         r.put("loginResult", rec?.optJSONObject("loginResult") ?: JSONObject())
-        r.put("runResult", rec?.optJSONObject("runResult") ?: JSONObject())
+        val id = recipe.optString("id")
+        r.put("runResult", reconcileRunResult(ctx, id, rec?.optJSONObject("runResult") ?: JSONObject()))
         r.put("loginBusy", rec?.optBoolean("loginBusy", false) ?: false)
         r.put("builtin", recipe.optBoolean("builtin", true))
         return r
@@ -262,7 +269,7 @@ object AppInstaller {
         return JSONObject()
             .put("busy", rec.optBoolean("loginBusy"))
             .put("loginResult", rec.optJSONObject("loginResult") ?: JSONObject())
-            .put("runResult", rec.optJSONObject("runResult") ?: JSONObject())
+            .put("runResult", reconcileRunResult(ctx, id, rec.optJSONObject("runResult") ?: JSONObject()))
     }
 
     private fun loginProgressJson(msg: String): JSONObject = JSONObject()
@@ -567,9 +574,21 @@ object AppInstaller {
             Egbox.toastEvent("运行失败：未找到该应用配方")
             return
         }
-        Thread {
-            startHeadlessRun(ctx, id, recipe, allowLogin = true, onNeedLogin = onNeedLogin)
-        }.apply { isDaemon = true; start() }
+        if (stoppingRuns.contains(id)) {
+            Egbox.toastEvent("正在停止后台，请稍候再运行")
+            return
+        }
+        val t = Thread {
+            try {
+                startHeadlessRun(ctx, id, recipe, allowLogin = true, onNeedLogin = onNeedLogin)
+            } finally {
+                activeRunThreads.remove(id, Thread.currentThread())
+            }
+        }
+        t.isDaemon = true
+        t.name = "egbox-run-$id"
+        activeRunThreads[id] = t
+        t.start()
     }
 
     private fun startHeadlessRun(
@@ -579,23 +598,38 @@ object AppInstaller {
         allowLogin: Boolean,
         onNeedLogin: (() -> Unit)?,
     ) {
+        activeRunThreads[id] = Thread.currentThread()
         val existing = activeRuns[id]
         if (existing != null && existing.isAlive) {
+            val prevToken = activeRunTokens[id] ?: RecipeRunner.readApps(ctx).optJSONObject("apps")
+                ?.optJSONObject(id)?.optJSONObject("runResult")?.optString("runToken").orEmpty()
             markRecord(ctx, id, JSONObject().put("runResult", JSONObject()
                 .put("ok", true).put("running", true).put("busy", false)
-                .put("message", "运行成功（服务已在后台运行）").put("at", System.currentTimeMillis())))
+                .put("message", "运行成功（服务已在后台运行）")
+                .put("runToken", prevToken).put("at", System.currentTimeMillis())))
             Egbox.toastEvent("运行成功（已在后台运行）")
             return
         }
 
+        val token = "egboxrun_${id.replace(Regex("[^A-Za-z0-9]"), "")}_${System.currentTimeMillis()}"
+        activeRunTokens[id] = token
+        fun isCurrent(): Boolean = activeRunTokens[id] == token && !stoppingRuns.contains(id)
+
         fun markRun(ok: Boolean, running: Boolean, busyNow: Boolean, msg: String) {
+            if (!isCurrent()) return
             markRecord(ctx, id, JSONObject().put("runResult", JSONObject()
                 .put("ok", ok).put("running", running).put("busy", busyNow)
-                .put("message", msg).put("at", System.currentTimeMillis())))
+                .put("message", msg).put("runToken", token)
+                .put("at", System.currentTimeMillis())))
         }
         fun needLogin() {
+            if (!isCurrent()) return
             activeRuns.remove(id)?.let { runCatching { it.destroyForcibly() } }
-            markRun(false, false, false, "未登录，正在自动发起扫码登录…")
+            activeRunTokens.remove(id, token)
+            markRecord(ctx, id, JSONObject().put("runResult", JSONObject()
+                .put("ok", false).put("running", false).put("busy", false)
+                .put("message", "未登录，正在自动发起扫码登录…").put("runToken", "")
+                .put("at", System.currentTimeMillis())))
             Egbox.toastEvent("检测到未登录，已自动帮你发起登录")
             EgLog.event(ctx, "app.run", "need_login", "$id 未登录，自动拉起登录", JSONObject().put("id", id))
             if (allowLogin) {
@@ -607,136 +641,327 @@ object AppInstaller {
             }
         }
 
-        runCatching { RecipeRunner.ensureScripts(ctx) }
-        markRun(false, false, true, "正在后台启动…")
-        val isQemuDoubao = id == "doubao-cli" ||
-            (recipe.optString("runtime") == "qemu-x64" && recipe.optString("pkg").contains("doubao"))
+        try {
+            runCatching { RecipeRunner.ensureScripts(ctx) }
+            if (!isCurrent()) return
+            markRun(false, false, true, "正在后台启动…")
+            val isQemuDoubao = id == "doubao-cli" ||
+                (recipe.optString("runtime") == "qemu-x64" && recipe.optString("pkg").contains("doubao"))
 
-        val fullCmd: String = if (isQemuDoubao) {
-            // doubao 裸二进制是交互式 TUI；后台运行走官方 --service-start 非交互命令。
-            // 成功后用 exec sleep 保持 proot 主 tracee 存活，避免 --kill-on-exit 杀掉后台服务守护进程。
-            val inner = "python3 /mnt/egbox/bin/eg_qemu_compat.py 2>&1; crc=\$?; " +
-                "if [ \$crc -ne 0 ]; then echo __EG_RUN_RC=\$crc; exit \$crc; fi; " +
-                "dcli --service-start 2>&1; rc=\$?; echo __EG_RUN_RC=\$rc; " +
-                "if [ \$rc -eq 0 ]; then exec sleep 86400; else exit \$rc; fi"
-            val base = runCommand(ctx, id).substringBefore(" -- ") + " -- "
-            base + "bash -c " + ShellRunner.shQuote(inner)
-        } else {
-            runCommand(ctx, id) + " </dev/null"
-        }
-
-        EgLog.event(ctx, "app.run", "start", "后台运行 $id（无头模式）", JSONObject().put("id", id))
-        val proc = try {
-            ShellRunner.startProcess(ctx, fullCmd)
-        } catch (t: Throwable) {
-            markRun(false, false, false, "运行失败：无法启动后台进程（${t.message}）")
-            Egbox.toastEvent("运行失败：无法启动后台进程")
-            return
-        }
-        activeRuns[id] = proc
-
-        val logsDir = File(RecipeRunner.egboxDir(ctx), "logs").apply { mkdirs() }
-        val logFile = File(logsDir, "run-$id.log")
-        val buf = StringBuilder()
-        val gobbler = Thread {
-            try {
-                val fos = FileOutputStream(logFile, true)
-                proc.inputStream.use { ins ->
-                    val b = ByteArray(4096)
-                    while (true) {
-                        val n = ins.read(b)
-                        if (n < 0) break
-                        val chunk = String(b, 0, n, Charsets.UTF_8)
-                        synchronized(buf) {
-                            buf.append(chunk)
-                            if (buf.length > 65536) buf.delete(0, buf.length - 32768)
-                        }
-                        runCatching { fos.write(b, 0, n); fos.flush() }
-                    }
-                }
-                fos.close()
-            } catch (_: Throwable) {
+            val fullCmd: String = if (isQemuDoubao) {
+                // doubao 裸二进制是交互式 TUI；后台运行走官方 --service-start 非交互命令。
+                // 成功后用 exec sleep 保持 proot 主 tracee 存活，避免 --kill-on-exit 杀掉后台服务守护进程。
+                // 注入 EGBOX_RUN_TOKEN，供「停止」精确识别并清理本进程树及其派生守护。
+                val inner = "export EGBOX_RUN_TOKEN=${ShellRunner.shQuote(token)}; " +
+                    "python3 /mnt/egbox/bin/eg_qemu_compat.py 2>&1; crc=\$?; " +
+                    "if [ \$crc -ne 0 ]; then echo __EG_RUN_RC=\$crc; exit \$crc; fi; " +
+                    "dcli --service-start 2>&1; rc=\$?; echo __EG_RUN_RC=\$rc; " +
+                    "if [ \$rc -eq 0 ]; then exec sleep 86400; else exit \$rc; fi"
+                val base = runCommand(ctx, id).substringBefore(" -- ") + " -- "
+                base + "bash -c " + ShellRunner.shQuote(inner)
+            } else {
+                "EGBOX_RUN_TOKEN=${ShellRunner.shQuote(token)} " + runCommand(ctx, id) + " </dev/null"
             }
-        }.apply { isDaemon = true; start() }
 
-        val startAt = System.currentTimeMillis()
-        val limitMs = if (isQemuDoubao) 120_000L else 12_000L
-        var lastPush = 0L
-        while (true) {
-            val snapshot = synchronized(buf) { buf.toString() }
-            if (snapshot.contains("login_required")) {
+            EgLog.event(ctx, "app.run", "start", "后台运行 $id（无头模式）", JSONObject().put("id", id))
+            val proc = try {
+                ShellRunner.startProcess(ctx, fullCmd)
+            } catch (t: Throwable) {
+                markRun(false, false, false, "运行失败：无法启动后台进程（${t.message}）")
+                activeRunTokens.remove(id, token)
+                Egbox.toastEvent("运行失败：无法启动后台进程")
+                return
+            }
+            activeRuns[id] = proc
+            if (!isCurrent()) {
+                runCatching { proc.destroyForcibly() }
+                return
+            }
+
+            val logsDir = File(RecipeRunner.egboxDir(ctx), "logs").apply { mkdirs() }
+            val logFile = File(logsDir, "run-$id.log")
+            val buf = StringBuilder()
+            Thread {
+                try {
+                    FileOutputStream(logFile, true).use { fos ->
+                        proc.inputStream.use { ins ->
+                            val b = ByteArray(4096)
+                            while (true) {
+                                val n = ins.read(b)
+                                if (n < 0) break
+                                val chunk = String(b, 0, n, Charsets.UTF_8)
+                                synchronized(buf) {
+                                    buf.append(chunk)
+                                    if (buf.length > 65536) buf.delete(0, buf.length - 32768)
+                                }
+                                runCatching { fos.write(b, 0, n); fos.flush() }
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {
+                }
+            }.apply { isDaemon = true; start() }
+
+            val startAt = System.currentTimeMillis()
+            val limitMs = if (isQemuDoubao) 120_000L else 12_000L
+            var lastPush = 0L
+            while (true) {
+                if (!isCurrent()) {
+                    runCatching { proc.destroyForcibly() }
+                    return
+                }
+                val snapshot = synchronized(buf) { buf.toString() }
+                if (snapshot.contains("login_required")) {
+                    needLogin()
+                    return
+                }
+                if (isQemuDoubao) {
+                    if (snapshot.contains("__EG_RUN_RC=")) break
+                    if (!proc.isAlive) break
+                    val nowMs = System.currentTimeMillis()
+                    if (nowMs - startAt > limitMs) {
+                        markRun(true, true, false, "运行命令已在后台执行（等待服务响应超时）")
+                        if (isCurrent()) startRunWatcher(ctx, id, proc, token)
+                        Egbox.toastEvent("运行成功（后台执行中）")
+                        return
+                    }
+                    if (nowMs - lastPush >= 4000) {
+                        lastPush = nowMs
+                        markRun(false, false, true, "正在后台启动…（已等待 ${(nowMs - startAt) / 1000} 秒）")
+                    }
+                    Thread.sleep(300)
+                } else {
+                    if (!proc.isAlive) break
+                    if (System.currentTimeMillis() - startAt > limitMs) {
+                        markRun(true, true, false, "运行成功（正在后台运行）")
+                        if (isCurrent()) startRunWatcher(ctx, id, proc, token)
+                        Egbox.toastEvent("运行成功")
+                        EgLog.event(ctx, "app.run", "ok", "运行成功（后台持续运行）：$id", JSONObject().put("id", id))
+                        return
+                    }
+                    Thread.sleep(250)
+                }
+            }
+
+            Thread.sleep(300)
+            if (!isCurrent()) {
+                runCatching { proc.destroyForcibly() }
+                return
+            }
+            val out = synchronized(buf) { buf.toString() }
+            if (out.contains("login_required")) {
                 needLogin()
                 return
             }
+
             if (isQemuDoubao) {
-                if (snapshot.contains("__EG_RUN_RC=")) break
-                if (!proc.isAlive) break
-                val nowMs = System.currentTimeMillis()
-                if (nowMs - startAt > limitMs) {
-                    markRun(true, true, false, "运行命令已在后台执行（等待服务响应超时）")
-                    Egbox.toastEvent("运行成功（后台执行中）")
-                    return
-                }
-                if (nowMs - lastPush >= 4000) {
-                    lastPush = nowMs
-                    markRun(false, false, true, "正在后台启动…（已等待 ${(nowMs - startAt) / 1000} 秒）")
-                }
-                Thread.sleep(300)
-            } else {
-                if (!proc.isAlive) break
-                if (System.currentTimeMillis() - startAt > limitMs) {
-                    markRun(true, true, false, "运行成功（正在后台运行）")
+                val m = Regex("__EG_RUN_RC=(\\d+)").find(out)
+                val rc = m?.groupValues?.get(1)?.toIntOrNull()
+                if (rc == 0 && proc.isAlive) {
+                    activeRuns[id] = proc
+                    markRun(true, true, false, "运行成功")
+                    if (isCurrent()) startRunWatcher(ctx, id, proc, token)
                     Egbox.toastEvent("运行成功")
-                    EgLog.event(ctx, "app.run", "ok", "运行成功（后台持续运行）：$id", JSONObject().put("id", id))
-                    return
+                    EgLog.event(ctx, "app.run", "ok", "运行成功：$id --service-start", JSONObject().put("id", id))
+                } else {
+                    activeRuns.remove(id, proc)
+                    runCatching { proc.destroyForcibly() }
+                    val msg = "运行失败：" + extractBriefError(out, "退出码 ${rc ?: -1}")
+                    markRun(false, false, false, msg)
+                    activeRunTokens.remove(id, token)
+                    Egbox.toastEvent("运行失败，详情见应用卡片")
+                    EgLog.event(ctx, "app.run", "fail", "运行失败：$id rc=$rc", JSONObject().put("id", id))
                 }
-                Thread.sleep(250)
-            }
-        }
-
-        Thread.sleep(300)
-        val out = synchronized(buf) { buf.toString() }
-        if (out.contains("login_required")) {
-            needLogin()
-            return
-        }
-
-        if (isQemuDoubao) {
-            val m = Regex("__EG_RUN_RC=(\\d+)").find(out)
-            val rc = m?.groupValues?.get(1)?.toIntOrNull()
-            if (rc == 0) {
-                activeRuns[id] = proc
-                markRun(true, true, false, "运行成功")
-                Egbox.toastEvent("运行成功")
-                EgLog.event(ctx, "app.run", "ok", "运行成功：$id --service-start", JSONObject().put("id", id))
             } else {
-                activeRuns.remove(id)
-                runCatching { proc.destroyForcibly() }
-                val msg = "运行失败：" + extractBriefError(out, "退出码 ${rc ?: -1}")
-                markRun(false, false, false, msg)
-                Egbox.toastEvent("运行失败，详情见应用卡片")
-                EgLog.event(ctx, "app.run", "fail", "运行失败：$id rc=$rc", JSONObject().put("id", id))
+                val alive = proc.isAlive
+                val rc = if (!alive) runCatching { proc.exitValue() }.getOrDefault(-1) else 0
+                if (alive) {
+                    activeRuns[id] = proc
+                    markRun(true, true, false, "运行成功")
+                    if (isCurrent()) startRunWatcher(ctx, id, proc, token)
+                    Egbox.toastEvent("运行成功")
+                } else if (rc == 0) {
+                    activeRuns.remove(id, proc)
+                    markRun(true, false, false, "运行成功")
+                    activeRunTokens.remove(id, token)
+                    Egbox.toastEvent("运行成功")
+                } else {
+                    activeRuns.remove(id, proc)
+                    val msg = "运行失败：" + extractBriefError(out, "退出码 $rc")
+                    markRun(false, false, false, msg)
+                    activeRunTokens.remove(id, token)
+                    Egbox.toastEvent("运行失败，详情见应用卡片")
+                }
+                EgLog.event(ctx, "app.run", if (rc == 0 || alive) "ok" else "fail", "运行 $id rc=$rc", JSONObject().put("id", id))
             }
+        } catch (_: InterruptedException) {
+            // 停止按钮中断了等待：进程清理由 stopHeadlessRun 负责，这里只确保不再写「运行成功」。
+        } catch (t: Throwable) {
+            if (isCurrent()) {
+                markRun(false, false, false, "运行异常：" + (t.message ?: "未知错误"))
+                activeRunTokens.remove(id, token)
+            }
+        } finally {
+            activeRunThreads.remove(id, Thread.currentThread())
+            Thread.interrupted()
+        }
+    }
+
+    /**
+     * 停止后台无头运行：
+     * 1) 立即作废运行世代并中断启动线程，防止旧线程回写「运行成功」或触发自动登录；
+     * 2) 销毁内存中跟踪的进程句柄；
+     * 3) 后台执行 stop-run.sh 清理带 token 的会话（及旧版本遗留的未带 token 豆包后台），并写入「已停止」。
+     */
+    fun stopApp(ctx: Context, id: String) {
+        if (!stoppingRuns.add(id)) return
+        val curToken = activeRunTokens.remove(id)
+        activeRunThreads.remove(id)?.let { runCatching { it.interrupt() } }
+        activeRuns.remove(id)?.let { destroyProcessTree(it) }
+        val savedToken = RecipeRunner.readApps(ctx).optJSONObject("apps")
+            ?.optJSONObject(id)?.optJSONObject("runResult")?.optString("runToken").orEmpty()
+        val tokenToClean = curToken ?: savedToken
+        markRecord(ctx, id, JSONObject().put("runResult", JSONObject()
+            .put("ok", true).put("running", false).put("busy", false)
+            .put("message", "正在停止…").put("runToken", tokenToClean)
+            .put("at", System.currentTimeMillis())))
+
+        Thread {
+            try {
+                stopHeadlessRun(ctx, id, tokenToClean)
+            } catch (t: Throwable) {
+                markRecord(ctx, id, JSONObject().put("runResult", JSONObject()
+                    .put("ok", false).put("running", false).put("busy", false)
+                    .put("message", "停止异常：" + (t.message ?: "未知错误"))
+                    .put("runToken", "").put("at", System.currentTimeMillis())))
+            } finally {
+                stoppingRuns.remove(id)
+            }
+        }.apply {
+            isDaemon = true
+            name = "egbox-stop-$id"
+            start()
+        }
+    }
+
+    private fun stopHeadlessRun(ctx: Context, id: String, token: String) {
+        val recipe = RecipeRunner.findRecipe(ctx, id)
+        val isDoubao = id == "doubao-cli" ||
+            (recipe != null && recipe.optString("runtime") == "qemu-x64" && recipe.optString("pkg").contains("doubao"))
+        // 登录正在进行时绝不清理豆包后台守护，只清带 token 的运行会话，避免打断扫码流程。
+        val loginActive = loginThreads[id]?.isAlive == true ||
+            (RecipeRunner.readApps(ctx).optJSONObject("apps")?.optJSONObject(id)?.optBoolean("loginBusy", false) == true)
+        val cleanDaemon = isDoubao && !loginActive
+
+        runCatching { RecipeRunner.ensureScripts(ctx) }
+        val script = File(RecipeRunner.binDir(ctx), "stop-run.sh").absolutePath
+        val tokArg = if (token.isNotBlank()) token else "-"
+        val daemonArg = if (cleanDaemon) "1" else "0"
+        val myPid = android.os.Process.myPid()
+        val cmd = "bash ${ShellRunner.shQuote(script)} ${ShellRunner.shQuote(tokArg)} " +
+            "${ShellRunner.shQuote(id)} $daemonArg $myPid"
+
+        var res = ShellRunner.run(ctx, cmd, 25_000L)
+        val residualToken = if (token.isNotBlank()) {
+            runCatching { findTokenPids(token).isNotEmpty() }.getOrDefault(false)
+        } else false
+        if (res.rc != 0 || residualToken) {
+            res = ShellRunner.run(ctx, cmd, 25_000L)
+        }
+        val stillToken = if (token.isNotBlank()) {
+            runCatching { findTokenPids(token).isNotEmpty() }.getOrDefault(false)
+        } else false
+        val stopped = res.rc == 0 && !stillToken
+
+        markRecord(ctx, id, JSONObject().put("runResult", JSONObject()
+            .put("ok", stopped).put("running", false).put("busy", false)
+            .put("message", if (stopped) "已停止" else "部分后台进程未退出，可再点一次停止")
+            .put("runToken", "").put("at", System.currentTimeMillis())))
+        if (stopped) {
+            Egbox.toastEvent("已停止")
+            EgLog.event(ctx, "app.run", "stopped", "已停止后台运行：$id", JSONObject().put("id", id))
         } else {
-            val alive = proc.isAlive
-            val rc = if (!alive) runCatching { proc.exitValue() }.getOrDefault(-1) else 0
-            if (alive) {
-                activeRuns[id] = proc
-                markRun(true, true, false, "运行成功")
-                Egbox.toastEvent("运行成功")
-            } else if (rc == 0) {
-                activeRuns.remove(id)
-                markRun(true, false, false, "运行成功")
-                Egbox.toastEvent("运行成功")
-            } else {
-                activeRuns.remove(id)
-                val msg = "运行失败：" + extractBriefError(out, "退出码 $rc")
-                markRun(false, false, false, msg)
-                Egbox.toastEvent("运行失败，详情见应用卡片")
-            }
-            EgLog.event(ctx, "app.run", if (rc == 0 || alive) "ok" else "fail", "运行 $id rc=$rc", JSONObject().put("id", id))
+            Egbox.toastEvent("部分后台进程未退出，可再点一次停止")
+            EgLog.event(ctx, "app.run", "stop_partial", "停止后仍有残留：$id ${res.out.take(200)}",
+                JSONObject().put("id", id))
         }
-        if (!proc.isAlive) gobbler.join(1000)
+    }
+
+    /** 监听后台保活进程自身退出：自动把卡片运行状态改回未运行（停止/被新会话替换时静默退出）。 */
+    private fun startRunWatcher(ctx: Context, id: String, proc: Process, token: String) {
+        Thread {
+            try {
+                while (proc.isAlive && activeRuns[id] == proc &&
+                    activeRunTokens[id] == token && !stoppingRuns.contains(id)
+                ) {
+                    Thread.sleep(2000L)
+                }
+            } catch (_: InterruptedException) {
+                return@Thread
+            }
+            if (stoppingRuns.contains(id) || activeRunTokens[id] != token) return@Thread
+            if (activeRuns.remove(id, proc)) {
+                activeRunTokens.remove(id, token)
+                markRecord(ctx, id, JSONObject().put("runResult", JSONObject()
+                    .put("ok", true).put("running", false).put("busy", false)
+                    .put("message", "运行已结束（后台进程已退出）")
+                    .put("runToken", "").put("at", System.currentTimeMillis())))
+            }
+        }.apply {
+            isDaemon = true
+            name = "egbox-watch-$id"
+            start()
+        }
+    }
+
+    /** 纯 Kotlin 读取 /proc 检查带指定 EGBOX_RUN_TOKEN 的本 UID 进程是否仍存活（跨 App 进程重启有效）。 */
+    private fun findTokenPids(token: String): List<Int> {
+        if (token.isBlank()) return emptyList()
+        val self = android.os.Process.myPid()
+        val out = ArrayList<Int>()
+        val dirs = File("/proc").listFiles { f ->
+            f.isDirectory && f.name.isNotEmpty() && f.name.all { c -> c.isDigit() }
+        } ?: return emptyList()
+        for (d in dirs) {
+            val pid = d.name.toIntOrNull() ?: continue
+            if (pid == self) continue
+            val cmd = runCatching {
+                String(File(d, "cmdline").readBytes(), Charsets.UTF_8).replace('\u0000', ' ')
+            }.getOrDefault("")
+            if (cmd.isBlank() || cmd.startsWith("eg.box.app")) continue
+            if (cmd.contains(token)) {
+                out.add(pid)
+                continue
+            }
+            val envHit = runCatching {
+                String(File(d, "environ").readBytes(), Charsets.UTF_8)
+                    .contains("EGBOX_RUN_TOKEN=$token")
+            }.getOrDefault(false)
+            if (envHit) out.add(pid)
+        }
+        return out
+    }
+
+    /** 对已稳定运行且带标记的会话做存活校正：后台已退出但 runResult 仍是 running=true 时自动纠正并落盘一次。 */
+    private fun reconcileRunResult(ctx: Context?, id: String, runRes: JSONObject): JSONObject {
+        val running = runRes.optBoolean("running", false)
+        val busyNow = runRes.optBoolean("busy", false)
+        val token = runRes.optString("runToken", "")
+        if (!running || busyNow || token.isBlank()) return runRes
+        if (stoppingRuns.contains(id)) return runRes
+        if (activeRuns[id]?.isAlive == true && activeRunTokens[id] == token) return runRes
+        // 刚写入 running=true 的前几秒不扫描，避免进程刚拉起时的瞬态读数误判
+        if (System.currentTimeMillis() - runRes.optLong("at", 0L) < 4000L) return runRes
+        val alive = runCatching { findTokenPids(token).isNotEmpty() }.getOrDefault(true)
+        if (alive) return runRes
+        val adjusted = JSONObject(runRes.toString())
+            .put("ok", true).put("running", false).put("busy", false)
+            .put("message", "已停止（后台已退出）")
+            .put("runToken", "")
+        if (ctx != null) {
+            runCatching { markRecord(ctx, id, JSONObject().put("runResult", adjusted)) }
+        }
+        return adjusted
     }
 
     /** 容器内 /mnt/egbox/... 路径映射成 App 可直接读取的宿主文件路径。 */

@@ -187,6 +187,9 @@ object Egbox {
     fun runApp(ctx: Context, id: String, onNeedLogin: (() -> Unit)? = null) =
         AppInstaller.runApp(ctx, id, onNeedLogin)
 
+    /** 停止该应用的后台无头运行（回收保活 proot 与后台守护），不影响扫码登录与 MCP 桥服务。 */
+    fun stopApp(ctx: Context, id: String) = AppInstaller.stopApp(ctx, id)
+
     fun saveQrToPictures(ctx: Context, srcPath: String, fileName: String): String =
         QrStore.saveToPictures(ctx, srcPath, fileName)
 

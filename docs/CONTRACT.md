@@ -240,3 +240,14 @@ object Egbox {
   - `container-bootstrap.sh`：新容器初始化时预装上述 `:amd64` 库并预置 shim。
   - 二维码过期防呆：`container-login.py` 在二维码 60 秒过期后自动重新执行登录换新码（新文件名 `qrcode-<id>-r<N>.png` 触发 Compose 重载，总预算 6 分钟，失败才返回友好中文 error）；关闭登录弹窗调用 `Egbox.cancelLoginApp` 递增世代并写 `login-current-<id>.txt=-1` 立即终止后台登录进程。
   - 单飞防重入：`Egbox.loginApp(ctx, id, force=false)`（卡片「登录」与未登录自动拉起）在已有登录线程存活时直接复用现有二维码/进度，绝不重复拉起 `doubao login`；仅弹窗「重新获取」传 `force=true` 强制新开，且新开前通过 `cleanup-login.sh` 清理本 App UID 遗留的 `login-app.sh`/`container-login.py`/`doubao login` 进程（不动 `dcli --service-start`）并等 2 秒释放锁；`doLogin` 直接持有 `Process` 句柄并用带时间戳的 `login-<gen>-<ts>` 独立目录，取消/关窗/世代过期都会 `destroy()` 旧进程。
+
+
+## 后台无头运行「停止」契约（1.0.4-egbox）
+
+- 卡片已安装行固定提供 `更新` / `运行` / `停止` 三个按钮：运行或启动中可点「停止」，未运行时置灰；点击后立即本地置为「停止中…」防连点。
+- 每次新启动注入唯一 `EGBOX_RUN_TOKEN`（写入外层命令、内层 `bash` 环境与 `runResult.runToken`）。
+- `Egbox.stopApp(ctx, id)` / `AppInstaller.stopApp(ctx, id)`：
+  1. 立即作废 `activeRunTokens` 世代并 `interrupt()` 启动线程，旧 `startHeadlessRun` 不再回写「运行成功」也不触发自动登录；
+  2. 后台执行 `$EGBOX/bin/stop-run.sh <token|-> <appId> <cleanDaemon> <javaPid>`：只匹配当前有效 UID（bash `-O`）的 `/proc/<pid>`，杀带 token 进程及其 proot 父进程；`cleanDaemon=1`（豆包且当前无登录任务）同时清理旧包遗留的未带 token 豆包后台（`dcli`/`doubao`/`sleep 86400`）；严格跳过 EGBox 主进程、MCP 桥、`login-app.sh`、`container-login.py`、`doubao login` 与 `apt/dpkg`；
+  3. 结束后写入 `running=false`、`message="已停止"`（残留则给出「可再点一次停止」提示）并 Toast「已停止」。
+- 保活进程自带监听线程：进程自行退出时自动将 `runResult.running` 置回 `false`（「运行已结束（后台进程已退出）」）；卡片读取时也会对带 token 的稳定运行态做一次 `/proc` 存活校正。
