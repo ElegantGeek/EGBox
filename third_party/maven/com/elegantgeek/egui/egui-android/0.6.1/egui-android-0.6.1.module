@@ -1,0 +1,130 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "url": "../../egui/0.6.1/egui-0.6.1.module",
+    "group": "com.elegantgeek.egui",
+    "module": "egui",
+    "version": "0.6.1",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.9.4"
+    }
+  },
+  "variants": [
+    {
+      "name": "androidApiElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-ui",
+          "version": {
+            "requires": "0.9.5"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "egui.aar",
+          "url": "egui-android-0.6.1.aar",
+          "size": 173391,
+          "sha512": "9ff4c463c388bf554994607f21c302103ebdca646636b473a64e132fe8b4b6c4a1365c64d8d61f87766f880db9e7014e9baadf99847933467de8dc0b93036acd",
+          "sha256": "2426b55408879ab8f80b500c2c8b07fb65c5ccff84cb8bb80ebb0e0aded36f98",
+          "sha1": "10b7b63f54e09954e4b4e892edc10e76848e9cfe",
+          "md5": "a26325795e9dc645396b47d6ec505944"
+        }
+      ]
+    },
+    {
+      "name": "androidRuntimeElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-ui",
+          "version": {
+            "requires": "0.9.5"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        },
+        {
+          "group": "top.yukonga.miuix.kmp",
+          "module": "miuix-blur",
+          "version": {
+            "requires": "0.9.5"
+          }
+        },
+        {
+          "group": "org.jetbrains.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.13.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "egui.aar",
+          "url": "egui-android-0.6.1.aar",
+          "size": 173391,
+          "sha512": "9ff4c463c388bf554994607f21c302103ebdca646636b473a64e132fe8b4b6c4a1365c64d8d61f87766f880db9e7014e9baadf99847933467de8dc0b93036acd",
+          "sha256": "2426b55408879ab8f80b500c2c8b07fb65c5ccff84cb8bb80ebb0e0aded36f98",
+          "sha1": "10b7b63f54e09954e4b4e892edc10e76848e9cfe",
+          "md5": "a26325795e9dc645396b47d6ec505944"
+        }
+      ]
+    },
+    {
+      "name": "androidSourcesElements-published",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "files": [
+        {
+          "name": "egui-android-0.6.1-sources.jar",
+          "url": "egui-android-0.6.1-sources.jar",
+          "size": 39072,
+          "sha512": "d7f253c193a1f5b086be8c83865b3185117364dd13b5f3f06f72ede8db4713f1d2e0205d0eeb64d4fce51aa6351d2f2047d5b8e846da85ba32a9dc2db37b65c4",
+          "sha256": "a44523601aa29765c1d2b61d59860d4adf0e1117a63dfad8aef736c326bf50c4",
+          "sha1": "603fcfc95d466418a917aad81ee9da0542289071",
+          "md5": "1fb1bdf749fe897e96987eedc23d7c5a"
+        }
+      ]
+    }
+  ]
+}

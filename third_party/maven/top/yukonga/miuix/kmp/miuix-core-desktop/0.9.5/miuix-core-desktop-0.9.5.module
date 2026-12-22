@@ -1,0 +1,109 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "url": "../../miuix-core/0.9.5/miuix-core-0.9.5.module",
+    "group": "top.yukonga.miuix.kmp",
+    "module": "miuix-core",
+    "version": "0.9.5",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.9.4"
+    }
+  },
+  "variants": [
+    {
+      "name": "desktopApiElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-core-desktop-0.9.5.jar",
+          "url": "miuix-core-desktop-0.9.5.jar",
+          "size": 7628,
+          "sha512": "e2997b1a26fed0c1878c7c184ba7ba2dc0934f442c3d13ea6f368c931b0a693cd856c0edd194c7bc1cc2c8af18f8d06fde3e50a66614b2551d0a48d8d7d42582",
+          "sha256": "e34cc590616d43f6d7cfe8fcb8a8c4b704e01160f6492fc634fcdfdf7bc27a96",
+          "sha1": "a38d3f5ec5812bac526aa77029b58c8b98664244",
+          "md5": "1407103a665d12e35d13dd900b9e9876"
+        }
+      ]
+    },
+    {
+      "name": "desktopRuntimeElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.13.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-core-desktop-0.9.5.jar",
+          "url": "miuix-core-desktop-0.9.5.jar",
+          "size": 7628,
+          "sha512": "e2997b1a26fed0c1878c7c184ba7ba2dc0934f442c3d13ea6f368c931b0a693cd856c0edd194c7bc1cc2c8af18f8d06fde3e50a66614b2551d0a48d8d7d42582",
+          "sha256": "e34cc590616d43f6d7cfe8fcb8a8c4b704e01160f6492fc634fcdfdf7bc27a96",
+          "sha1": "a38d3f5ec5812bac526aa77029b58c8b98664244",
+          "md5": "1407103a665d12e35d13dd900b9e9876"
+        }
+      ]
+    },
+    {
+      "name": "desktopSourcesElements-published",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.jvm.environment": "standard-jvm",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "jvm"
+      },
+      "files": [
+        {
+          "name": "miuix-core-desktop-0.9.5-sources.jar",
+          "url": "miuix-core-desktop-0.9.5-sources.jar",
+          "size": 4971,
+          "sha512": "257fa95d3021671aaa28337985e9b9facee1c069d1935f910718664993c53da7954f5895fe4503cf81b009f731d9c7eeff63e8cf3730d775fa9156de4fd324da",
+          "sha256": "b92bfe20e9c059ef97a7b667cc5d01a8f14de86496678e970af9040c12b38e82",
+          "sha1": "2bab71fe0f9eb6e573b95e859d23384aa033d32b",
+          "md5": "cfc68d8b8694a94a48d01d4c1db80a3c"
+        }
+      ]
+    }
+  ]
+}

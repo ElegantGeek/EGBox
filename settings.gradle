@@ -1,1 +1,9 @@
-include ':app', ':termux-shared', ':terminal-emulator', ':terminal-view'
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+include ':app', ':termux-shared', ':terminal-emulator', ':terminal-view', ':egbox-core', ':egbox-ui'

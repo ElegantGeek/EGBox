@@ -1,17 +1,32 @@
 buildscript {
     repositories {
+        google {
+            content {
+                includeGroupByRegex "com\\.android.*"
+                includeGroupByRegex "com\\.google.*"
+                includeGroupByRegex "androidx.*"
+            }
+        }
         mavenCentral()
-        google()
     }
     dependencies {
-        classpath "com.android.tools.build:gradle:8.13.2"
+        classpath "com.android.tools.build:gradle:9.5.3"
+        classpath "org.jetbrains.kotlin:kotlin-gradle-plugin:2.5.0"
     }
 }
 
 allprojects {
     repositories {
-        google()
+        google {
+            content {
+                includeGroupByRegex "com\\.android.*"
+                includeGroupByRegex "com\\.google.*"
+                includeGroupByRegex "androidx.*"
+            }
+        }
         mavenCentral()
         maven { url "https://jitpack.io" }
+        // Local maven repo: EGUI SDK 0.6.1 + vendored Miuix 0.9.5 (transitive dependency of EGUI) + EGM 0.1.0
+        maven { url uri(rootProject.file("third_party/maven")) }
     }
 }

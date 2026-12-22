@@ -1,0 +1,28 @@
+plugins {
+    id 'com.android.library'
+    id 'org.jetbrains.kotlin.plugin.compose' version '2.5.0'
+}
+
+android {
+    namespace 'dev.eg.box.ui'
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
+
+    defaultConfig {
+        minSdk project.properties.minSdkVersion.toInteger()
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+}
+
+dependencies {
+    implementation project(':egbox-core')
+    // EGUI SDK only: it brings Miuix (miuix-ui api + miuix-blur runtime) transitively.
+    implementation("com.elegantgeek.egui:egui:0.6.1")
+}

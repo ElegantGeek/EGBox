@@ -1,0 +1,20 @@
+[package]
+name = "egbox-log"
+version = "0.1.0"
+edition = "2021"
+description = "EGBox EGLC log bridge: Rust cdylib exposed over JNI to dev.eg.box.core.EgLogNative"
+license = "MIT"
+
+[lib]
+name = "egbox_log"
+crate-type = ["cdylib"]
+
+[dependencies]
+eglc = { path = "/home/user/eglc/SDK" }
+jni = "0.22"
+serde_json = "1.0"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+panic = "unwind"

@@ -1,0 +1,123 @@
+{
+  "formatVersion": "1.1",
+  "component": {
+    "url": "../../miuix-material/0.9.5/miuix-material-0.9.5.module",
+    "group": "top.yukonga.miuix.kmp",
+    "module": "miuix-material",
+    "version": "0.9.5",
+    "attributes": {
+      "org.gradle.status": "release"
+    }
+  },
+  "createdBy": {
+    "gradle": {
+      "version": "9.9.4"
+    }
+  },
+  "variants": [
+    {
+      "name": "androidApiElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-api",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.androidx.lifecycle",
+          "module": "lifecycle-runtime",
+          "version": {
+            "requires": "2.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-material.aar",
+          "url": "miuix-material-android-0.9.5.aar",
+          "size": 161777,
+          "sha512": "a0760276e0f74ef7d0a641d84ea1b498cadc129e4ad8031052c0201b75a4b8524606c400e89d3575c402c900206b350585bdc5ec3a9a13ce43fd09d736b58805",
+          "sha256": "ae9cc43fc6c37f656aa52c32898e404de59a484064b710a9e7f649bd09dacdc9",
+          "sha1": "ed4e6f3840bd329ff7108d1ee10f47330fba1531",
+          "md5": "f0b3c631320b6806628cf502532b90b5"
+        }
+      ]
+    },
+    {
+      "name": "androidRuntimeElements-published",
+      "attributes": {
+        "org.gradle.category": "library",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "aar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "dependencies": [
+        {
+          "group": "org.jetbrains.androidx.lifecycle",
+          "module": "lifecycle-runtime",
+          "version": {
+            "requires": "2.11.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.kotlin",
+          "module": "kotlin-stdlib",
+          "version": {
+            "requires": "2.5.0"
+          }
+        },
+        {
+          "group": "org.jetbrains.compose.foundation",
+          "module": "foundation",
+          "version": {
+            "requires": "1.13.0"
+          }
+        }
+      ],
+      "files": [
+        {
+          "name": "miuix-material.aar",
+          "url": "miuix-material-android-0.9.5.aar",
+          "size": 161777,
+          "sha512": "a0760276e0f74ef7d0a641d84ea1b498cadc129e4ad8031052c0201b75a4b8524606c400e89d3575c402c900206b350585bdc5ec3a9a13ce43fd09d736b58805",
+          "sha256": "ae9cc43fc6c37f656aa52c32898e404de59a484064b710a9e7f649bd09dacdc9",
+          "sha1": "ed4e6f3840bd329ff7108d1ee10f47330fba1531",
+          "md5": "f0b3c631320b6806628cf502532b90b5"
+        }
+      ]
+    },
+    {
+      "name": "androidSourcesElements-published",
+      "attributes": {
+        "org.gradle.category": "documentation",
+        "org.gradle.dependency.bundling": "external",
+        "org.gradle.docstype": "sources",
+        "org.gradle.jvm.environment": "android",
+        "org.gradle.libraryelements": "jar",
+        "org.gradle.usage": "java-runtime",
+        "org.jetbrains.kotlin.platform.type": "androidJvm"
+      },
+      "files": [
+        {
+          "name": "miuix-material-android-0.9.5-sources.jar",
+          "url": "miuix-material-android-0.9.5-sources.jar",
+          "size": 44031,
+          "sha512": "3845ce444db2601a1c244129dc9e4326484436c8f9dfeaaefa3889eab253878a48b2bb076c26e241e12919e93e7c07e6f2ef829d43bb47ce5c34dd472c9a6e11",
+          "sha256": "9fef0bb80cc87973fcc53a1994bfd214cfa6b08edc0c093b334cb7986d8b949d",
+          "sha1": "137263b92b807e964b20b87e7b555dea759e51d2",
+          "md5": "d1e55d5198e9f2ad66ed38c8ef8b9f33"
+        }
+      ]
+    }
+  ]
+}

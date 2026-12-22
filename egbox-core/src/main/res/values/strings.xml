@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="egbox_a11y_description">EGBox 身体：读取控件树、点击/滑动/输入、免授权截图</string>
+</resources>
