@@ -14,18 +14,55 @@ log() { printf '[bootstrap] %s\n' "$*"; }
 fail() { printf '[bootstrap][error] %s\n' "$*" >&2; exit 1; }
 
 # ---------- 1) apt 基础包 ----------
+APT_OPTS="-o Acquire::Retries=2 -o Acquire::http::Timeout=20 -o Acquire::https::Timeout=20"
+
+write_debian_sources() { # write_debian_sources <debian-base> <security-base>
+    cat > /etc/apt/sources.list <<SRC
+deb $1 trixie main contrib non-free non-free-firmware
+deb $1 trixie-updates main contrib non-free non-free-firmware
+deb $2 trixie-security main contrib non-free non-free-firmware
+SRC
+}
+
+apt_update_ok() { apt-get update -y $APT_OPTS; }
+
 log "apt-get update"
-if ! apt-get update -y; then
-    fail "apt-get update 失败（Debian 源不可用？）"
+if ! apt_update_ok; then
+    log "当前 Debian 源 update 失败，依次回退镜像重试"
+    updated=0
+    for pair in \
+        "https://mirrors.tuna.tsinghua.edu.cn/debian/|https://mirrors.tuna.tsinghua.edu.cn/debian-security/" \
+        "https://mirrors.aliyun.com/debian/|https://mirrors.aliyun.com/debian-security/" \
+        "orig|"; do
+        deb="${pair%%|*}"; sec="${pair##*|}"
+        if [ "$deb" = "orig" ]; then
+            [ -f /etc/apt/sources.list.egbox-orig ] || continue
+            cp -f /etc/apt/sources.list.egbox-orig /etc/apt/sources.list
+            log "回退官方 Debian 源（sources.list.egbox-orig）"
+        else
+            write_debian_sources "$deb" "$sec"
+            log "回退镜像源：$deb"
+        fi
+        if apt_update_ok; then updated=1; break; fi
+    done
+    [ "$updated" -eq 1 ] || fail "apt-get update 失败（所有 Debian 源均不可用：USTC / 清华 / 阿里云 / 官方）"
 fi
 
+# 修复可能的中断状态（上次 apt/dpkg 被杀留下的半配置包）
+DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
+
 log "安装 apt 基础包：$APT_PACKAGES"
-if ! DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_PACKAGES; then
-    fail "apt 基础包安装失败"
+if ! DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_OPTS $APT_PACKAGES; then
+    log "首次 apt install 失败，修复 dpkg 状态后重试一次"
+    DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
+    DEBIAN_FRONTEND=noninteractive apt-get -f install -y $APT_OPTS || true
+    if ! DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_OPTS $APT_PACKAGES; then
+        fail "apt 基础包安装失败（完整输出见 /data/data/eg.box.app/files/home/.egbox/logs/container.log）"
+    fi
 fi
 
 # pipx：优先 apt 包，失败则 pip 兜底（不阻断，后面校验会报）
-if ! DEBIAN_FRONTEND=noninteractive apt-get install -y pipx 2>/dev/null; then
+if ! DEBIAN_FRONTEND=noninteractive apt-get install -y $APT_OPTS pipx 2>/dev/null; then
     log "apt 无 pipx 包，尝试 pip 安装 pipx"
     python3 -m pip install --break-system-packages --quiet pipx 2>/dev/null || \
         log "警告：pipx 安装失败，pipx 类配方将不可用"
@@ -40,6 +77,7 @@ fetch_node_tarball() {
     local index
     for index in \
         "https://npmmirror.com/mirrors/node/latest-v${NODE_VERSION_MAJOR}.x/" \
+        "https://mirrors.ustc.edu.cn/node/latest-v${NODE_VERSION_MAJOR}.x/" \
         "https://nodejs.org/dist/latest-v${NODE_VERSION_MAJOR}.x/"; do
         local name
         name="$(curl -fsSL -m 20 "$index" 2>/dev/null \
@@ -58,7 +96,7 @@ if ! command -v node >/dev/null 2>&1; then
     NODE_URL="$(fetch_node_tarball)" || fail "无法解析 Node ${NODE_VERSION_MAJOR} arm64 tarball 地址"
     log "Node URL: $NODE_URL"
     NODE_TGZ=/tmp/node-arm64.tar.xz
-    curl -fL --retry 2 -m 600 "$NODE_URL" -o "$NODE_TGZ" || fail "Node tarball 下载失败"
+    curl -fL --retry 3 --retry-delay 2 -C - --connect-timeout 20 -m 900 "$NODE_URL" -o "$NODE_TGZ" || fail "Node tarball 下载失败"
 
     rm -rf "$NODE_DIR"
     mkdir -p "$NODE_DIR"

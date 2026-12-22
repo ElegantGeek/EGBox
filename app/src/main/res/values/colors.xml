@@ -1,3 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
+    <!-- EGBox 独立 Compose 界面主题专用色板：不使用红色，仅作为窗口背景 / 状态栏兜底。 -->
+    <color name="egbox_neutral">#2E7D32</color>
+    <color name="egbox_window_light">#F5F5F7</color>
+    <color name="egbox_window_dark">#121418</color>
 </resources>

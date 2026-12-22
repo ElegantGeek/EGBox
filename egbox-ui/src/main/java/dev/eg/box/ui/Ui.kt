@@ -25,14 +25,10 @@ import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.eg.box.core.Egbox
 import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.theme.MiuixTheme
-import java.text.SimpleDateFormat
-import java.util.Date
-import java.util.Locale
 
 // ---------------------------------------------------------------------------
 // JSON 安全读取
@@ -69,24 +65,28 @@ internal fun formatBytes(bytes: Long): String {
         value /= 1024.0
         unit++
     }
-    return String.format(Locale.getDefault(), "%.1f %s", value, units[unit])
+    return String.format(java.util.Locale.getDefault(), "%.1f %s", value, units[unit])
 }
 
-private val nsFmt = SimpleDateFormat("HH:mm:ss.SSS", Locale.getDefault())
+private val nsFmt = java.text.SimpleDateFormat("HH:mm:ss.SSS", java.util.Locale.getDefault())
 
 /** 由 ns 时间戳换算本地时区 HH:mm:ss.SSS；<= 0 返回占位。 */
 internal fun formatNs(ns: Long): String {
     if (ns <= 0L) return "—"
-    return runCatching { nsFmt.format(Date(ns / 1_000_000L)) }.getOrDefault("—")
+    return runCatching { nsFmt.format(java.util.Date(ns / 1_000_000L)) }.getOrDefault("—")
 }
 
-internal fun levelColor(level: String): Color = when (level.lowercase()) {
-    "fatal" -> Color(0xFFD81E06)
-    "error" -> Color(0xFFE5484D)
-    "warn" -> Color(0xFFFFB21D)
-    "debug" -> Color(0xFF8E8E93)
-    "trace" -> Color(0xFF8E8E93)
-    else -> Color(0xFF3482FF)
+/**
+ * 日志级别文字色：全部取自 Miuix 主题色板，不使用 error / 红色常量。
+ * 级别越高越用主色强调，普通级别退为次级文字色。
+ */
+@Composable
+internal fun levelTextColor(level: String): Color = when (level.lowercase()) {
+    "fatal" -> MiuixTheme.colorScheme.primary
+    "error" -> MiuixTheme.colorScheme.onSurfaceVariantActions
+    "warn" -> MiuixTheme.colorScheme.onSurfaceSecondary
+    "debug", "trace" -> MiuixTheme.colorScheme.onSurfaceVariantSummary
+    else -> MiuixTheme.colorScheme.onSurface
 }
 
 // ---------------------------------------------------------------------------
@@ -95,13 +95,13 @@ internal fun levelColor(level: String): Color = when (level.lowercase()) {
 
 internal fun launchTerminal(ctx: Context, command: String? = null) {
     runCatching {
-        if (command == null) Egbox.openTerminal(ctx)
-        else Egbox.openTerminal(ctx, command)
+        if (command == null) dev.eg.box.core.Egbox.openTerminal(ctx)
+        else dev.eg.box.core.Egbox.openTerminal(ctx, command)
     }
 }
 
 internal fun openPermission(ctx: Context, target: String) {
-    runCatching { Egbox.openPermissionPage(ctx, target) }
+    runCatching { dev.eg.box.core.Egbox.openPermissionPage(ctx, target) }
 }
 
 // ---------------------------------------------------------------------------
@@ -140,14 +140,12 @@ internal fun SectionTitle(text: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** 状态小圆点 + 文案。 */
+/** 状态小圆点 + 文案；颜色全部来自主题色板。 */
 @Composable
 internal fun StatusPill(
     label: String,
     active: Boolean,
     modifier: Modifier = Modifier,
-    activeColor: Color = MiuixTheme.colorScheme.primary,
-    inactiveColor: Color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
 ) {
     Row(
         modifier = modifier,
@@ -158,12 +156,16 @@ internal fun StatusPill(
             modifier = Modifier
                 .size(8.dp)
                 .clip(CircleShape)
-                .background(if (active) activeColor else inactiveColor),
+                .background(
+                    if (active) MiuixTheme.colorScheme.primary
+                    else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                ),
         )
         Text(
             text = label,
             style = MiuixTheme.textStyles.footnote1,
-            color = if (active) MiuixTheme.colorScheme.onSurface else MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            color = if (active) MiuixTheme.colorScheme.onSurface
+            else MiuixTheme.colorScheme.onSurfaceVariantSummary,
         )
     }
 }

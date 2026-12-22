@@ -209,6 +209,12 @@ class EgBodyA11y : AccessibilityService() {
         false
     }
 
+    private fun performWithArgs(n: AccessibilityNodeInfo, action: Int, args: android.os.Bundle): Boolean = try {
+        n.performAction(action, args)
+    } catch (_: Throwable) {
+        false
+    }
+
     private fun tapAt(x: Int, y: Int): Boolean {
         val p = Path()
         p.moveTo(x.toFloat(), y.toFloat())
@@ -275,7 +281,8 @@ class EgBodyA11y : AccessibilityService() {
         val args = android.os.Bundle()
         args.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text)
         perform(n, AccessibilityNodeInfo.ACTION_FOCUS)
-        perform(n, AccessibilityNodeInfo.ACTION_SET_TEXT)
+        // ACTION_SET_TEXT 必须把文本包在 args 里传给 performAction，否则写入为空。
+        performWithArgs(n, AccessibilityNodeInfo.ACTION_SET_TEXT, args)
         if (same(n, text)) return@synchronized "已写入 $effId"
         if (paste(n, text)) return@synchronized "已粘贴 $effId"
         return@synchronized "写入未生效：该输入框不接受 ACTION_SET_TEXT，也不是可粘贴控件"

@@ -4,6 +4,7 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.core.view.WindowCompat
 import com.termux.app.EgboxTermuxHooks
 import dev.eg.box.core.Egbox
 import dev.eg.box.ui.EgboxApp
@@ -12,6 +13,9 @@ import dev.eg.box.ui.EgboxDeckHolder
 /** Host activity for the EGUI (Compose + Miuix) UI layer. */
 class EgboxMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        // Edge-to-edge：内容可绘制到系统栏后方，状态栏 / 导航栏透明，
+        // 由 Compose 内 Scaffold / TopAppBar / FloatingNavigationBar 消费窗口内边距。
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         super.onCreate(savedInstanceState)
         setContent {
             EgboxApp()

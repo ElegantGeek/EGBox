@@ -37,3 +37,7 @@ local.properties
 .swp
 ehthumbs.db
 Thumbs.db
+
+# EGBox 容器内置 proot 依赖库（必需，随 assets 打包）
+!scripts/egbox/egproot-*.so
+!egbox-core/src/main/assets/egbox/egproot-*.so

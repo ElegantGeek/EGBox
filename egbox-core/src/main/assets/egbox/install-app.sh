@@ -14,5 +14,5 @@ EXTRA=()
 if [ -n "$RESULT" ]; then EXTRA+=("$RESULT"); fi
 
 # shellcheck disable=SC2086
-exec proot-distro login "$DEBIAN_DISTRO" $(eg_login_args) -- \
+exec "$(eg_proot_distro)" login "$DEBIAN_DISTRO" $(eg_login_args) -- \
     python3 /mnt/egbox/bin/container-install.py "/mnt/egbox/tmp/recipe.json" "${EXTRA[@]}"

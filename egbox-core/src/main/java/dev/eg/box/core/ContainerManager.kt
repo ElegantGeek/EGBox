@@ -129,9 +129,10 @@ object ContainerManager {
                 EgLog.event(ctx, "container.delete", "start", "开始删除 Debian 容器", null)
                 val p1 = rootfsDir(ctx).parentFile?.absolutePath ?: ""
                 val p2 = altRootfsDir(ctx).absolutePath
+                // 内置 proot-distro shim 无 remove 子命令：rootfs 与 dlcache 之外的目录直接清理
                 ShellRunner.run(
                     ctx,
-                    "proot-distro remove debian; rm -rf ${ShellRunner.shQuote(p1)} ${ShellRunner.shQuote(p2)}",
+                    "rm -rf ${ShellRunner.shQuote(p1)} ${ShellRunner.shQuote(p2)}",
                     10 * 60_000L
                 )
                 saveState(ctx, defaultState().put("updatedAt", System.currentTimeMillis()))
@@ -155,9 +156,10 @@ object ContainerManager {
         val egbox = RecipeRunner.egboxDir(ctx).absolutePath
         val home = RecipeRunner.home(ctx).absolutePath
         val bind = "--bind ${ShellRunner.shQuote("$egbox:/mnt/egbox")} --bind ${ShellRunner.shQuote("$home:/root")}"
+        val bin = RecipeRunner.binDir(ctx).absolutePath
         val res = ShellRunner.run(
             ctx,
-            "proot-distro login debian $bind -- bash -c ${ShellRunner.shQuote(script)}",
+            "${ShellRunner.shQuote("$bin/proot-distro")} login debian $bind -- bash -c ${ShellRunner.shQuote(script)}",
             10 * 60_000L
         )
         return res.out

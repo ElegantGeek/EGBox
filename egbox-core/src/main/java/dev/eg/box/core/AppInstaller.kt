@@ -28,8 +28,9 @@ object AppInstaller {
         val out = JSONArray()
         val seen = HashSet<String>()
 
-        for (i in 0 until RecipeRunner.mergedCatalog(ctx).length()) {
-            val recipe = RecipeRunner.mergedCatalog(ctx).getJSONObject(i)
+        val catalog = RecipeRunner.mergedCatalog(ctx)
+        for (i in 0 until catalog.length()) {
+            val recipe = catalog.getJSONObject(i)
             val id = recipe.optString("id")
             seen.add(id)
             out.put(mergeRecord(recipe, apps.optJSONObject(id)))
@@ -219,7 +220,8 @@ object AppInstaller {
         val egbox = RecipeRunner.egboxDir(ctx).absolutePath
         val home = RecipeRunner.home(ctx).absolutePath
         val bind = "--bind ${ShellRunner.shQuote("$egbox:/mnt/egbox")} --bind ${ShellRunner.shQuote("$home:/root")}"
-        return "proot-distro login debian $bind -- $bin"
+        val pd = RecipeRunner.binDir(ctx).absolutePath + "/proot-distro"
+        return "${ShellRunner.shQuote(pd)} login debian $bind -- $bin"
     }
 
     // ------------------------------------------------------------ 自定义配方

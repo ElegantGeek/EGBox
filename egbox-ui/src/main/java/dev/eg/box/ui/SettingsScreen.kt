@@ -8,10 +8,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.style.TextOverflow
@@ -20,6 +16,7 @@ import com.elegantgeek.egui.ext.EgCardRow
 import com.elegantgeek.egui.ext.LocalEgPopupDeck
 import dev.eg.box.core.Egbox
 import org.json.JSONObject
+import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Card
 import top.yukonga.miuix.kmp.basic.Scaffold
 import top.yukonga.miuix.kmp.basic.Switch
@@ -52,33 +49,20 @@ internal fun SettingsScreen(
         ) {
             item {
                 Card(Modifier.padding(horizontal = 12.dp)) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(Modifier.weight(1f)) {
-                                Text("后台保活", style = MiuixTheme.textStyles.title2)
-                                Text(
-                                    if (aliveRunning) "EGK 前台服务运行中" else "EGK 前台服务未运行",
-                                    style = MiuixTheme.textStyles.body2,
-                                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        BasicComponent(
+                            title = "后台保活",
+                            summary = if (aliveRunning) "EGK 前台服务运行中" else "EGK 前台服务未运行",
+                            endActions = {
+                                Switch(
+                                    checked = aliveEnabled,
+                                    onCheckedChange = { checked ->
+                                        runCatching { Egbox.setKeepAlive(ctx, checked) }
+                                        onRefresh()
+                                    },
                                 )
-                            }
-                            Switch(
-                                checked = aliveEnabled,
-                                onCheckedChange = { checked ->
-                                    runCatching { Egbox.setKeepAlive(ctx, checked) }
-                                    onRefresh()
-                                },
-                            )
-                        }
+                            },
+                        )
                         Text(
                             "开启后 EGK 以前台服务方式保活，配合下面三步 ColorOS 引导可降低被系统杀掉的概率。",
                             style = MiuixTheme.textStyles.body2,
@@ -107,12 +91,7 @@ internal fun SettingsScreen(
 
             item {
                 Card(Modifier.padding(horizontal = 12.dp)) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("桥服务", style = MiuixTheme.textStyles.title2)
                         InfoRow("运行状态", if (serverRunning) "运行中" else "已停止")
                         InfoRow("MCP 端口", server?.optInt("mcpPort", 0).let { if (it == 0) "—" else it.toString() })
@@ -142,12 +121,7 @@ internal fun SettingsScreen(
 
             item {
                 Card(Modifier.padding(horizontal = 12.dp)) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("日志", style = MiuixTheme.textStyles.title2)
                         InfoRow("日志级别", logs?.optStr("level").orEmpty().ifBlank { "info" })
                         InfoRow("日志目录", logs?.optStr("dir").orEmpty(), mono = true)
@@ -199,12 +173,7 @@ internal fun SettingsScreen(
 @Composable
 private fun AboutCard(snapshot: JSONObject?, onRefresh: () -> Unit) {
     Card(Modifier.padding(horizontal = 12.dp)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("关于", style = MiuixTheme.textStyles.title2)
             InfoRow("版本", snapshot?.optStr("version").orEmpty().ifBlank { "1.0.0-egbox" })
             InfoRow("上游", "基于 termux-app v0.118.x（commit e61a5be）修改")

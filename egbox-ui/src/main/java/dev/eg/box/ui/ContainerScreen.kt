@@ -49,12 +49,7 @@ internal fun ContainerScreen(
         ) {
             item {
                 Card(Modifier.padding(horizontal = 12.dp)) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -84,12 +79,7 @@ internal fun ContainerScreen(
 
             item {
                 Card(Modifier.padding(horizontal = 12.dp)) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text("安装日志尾部", style = MiuixTheme.textStyles.title2)
                         Column(
                             Modifier
@@ -105,12 +95,7 @@ internal fun ContainerScreen(
 
             item {
                 Card(Modifier.padding(horizontal = 12.dp)) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text(
                             "初始化会下载 Debian rootfs（约几百 MB），需要网络与足够存储空间，期间状态为安装中。",
                             style = MiuixTheme.textStyles.body2,

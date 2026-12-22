@@ -130,12 +130,7 @@ internal fun LogsScreen(ctx: Context) {
 
             item {
                 Card(Modifier.padding(horizontal = 12.dp)) {
-                    Column(
-                        Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             FilterChip("全部", kind == "", Modifier.weight(1f)) { kind = "" }
                             FilterChip("事件", kind == "event", Modifier.weight(1f)) { kind = "event" }
@@ -235,7 +230,7 @@ internal fun LogsScreen(ctx: Context) {
                         errorMsg,
                         modifier = Modifier.padding(horizontal = 16.dp),
                         style = MiuixTheme.textStyles.body2,
-                        color = MiuixTheme.colorScheme.error,
+                        color = MiuixTheme.colorScheme.onBackgroundVariant,
                     )
                 }
             }
@@ -282,12 +277,7 @@ private fun StatsCard(stats: JSONObject?, dir: String) {
     val st = stats ?: JSONObject()
     val inner = if (st.has("stats") && !st.isNull("stats")) st.optJSONObject("stats") ?: st else st
     Card(Modifier.padding(horizontal = 12.dp)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("统计", style = MiuixTheme.textStyles.title2)
             InfoRow("记录数", inner.optLong("records", 0L).toString())
             InfoRow("占用", formatBytes(inner.optLong("bytes", 0L)), mono = true)
@@ -312,12 +302,7 @@ private fun TriageCard(triage: JSONObject?, expanded: Boolean, onToggle: () -> U
         Modifier.padding(horizontal = 12.dp),
         onClick = onToggle,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -391,7 +376,7 @@ private fun LogRecordRow(rec: JSONObject) {
             Text(
                 level.ifBlank { "info" },
                 style = MiuixTheme.textStyles.footnote1,
-                color = levelColor(level),
+                color = levelTextColor(level),
             )
             if (phase.isNotBlank() && phase != "none") {
                 Text(

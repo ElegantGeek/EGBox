@@ -72,8 +72,32 @@ eg_rootfs_dir() {
     return 1
 }
 
+# EGBox 自带的 proot-distro shim（不依赖 Termux pkg/apt：见 scripts/egbox/proot-distro 头注释）
+eg_proot_distro() {
+    if [ -x "$EGBOX_BIN_DIR/proot-distro" ]; then
+        printf '%s' "$EGBOX_BIN_DIR/proot-distro"
+    else
+        command -v proot-distro 2>/dev/null || printf '%s' "proot-distro"
+    fi
+}
+
 eg_has_proot() {
+    [ -x "$EGBOX_BIN_DIR/proot-distro" ] && return 0
     command -v proot-distro >/dev/null 2>&1
+}
+
+# 把一段失败日志完整追加进 container.log（不做截断），返回应展示给 UI 的简短摘要
+eg_persist_failure() {
+    local tag="${1:-failure}" file="${2:-}" summary=""
+    if [ -n "$file" ] && [ -f "$file" ]; then
+        {
+            printf -- '----- [%s] %s (完整输出 %s 字节) -----\n' "$tag" "$(date '+%Y-%m-%d %H:%M:%S %z' 2>/dev/null || true)" "$(stat -c %s "$file" 2>/dev/null || echo '?')"
+            cat "$file" 2>/dev/null
+            printf -- '\n----- [/ %s] -----\n' "$tag"
+        } >> "$_egbox_log_file" 2>/dev/null || true
+        summary="$(grep -v '^[[:space:]]*$' "$file" 2>/dev/null | tail -n 4 | tr '\n' ' ' | cut -c 1-480)"
+    fi
+    printf '%s' "${summary:-$tag}"
 }
 
 # proot login 公共挂载参数
@@ -86,7 +110,7 @@ eg_login_args() {
 eg_proot_exec() {
     local cmd="$1"
     # shellcheck disable=SC2086
-    exec proot-distro login "$DEBIAN_DISTRO" $(eg_login_args) -- bash -c "$cmd"
+    exec "$(eg_proot_distro)" login "$DEBIAN_DISTRO" $(eg_login_args) -- bash -c "$cmd"
 }
 
 # 取日志尾部（字符数截断），供 Kotlin 写入 state.json 的 logTail

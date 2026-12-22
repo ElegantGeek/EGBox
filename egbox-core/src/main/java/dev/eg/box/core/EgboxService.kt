@@ -32,7 +32,14 @@ class EgboxService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        foreground()
+        try {
+            foreground()
+        } catch (t: Throwable) {
+            // 前台服务起不来（通知/权限/ROM 限制）不能崩进程；停掉自己并记诊断。
+            EgLog.diag(this, "service", "error", "startForeground 失败: ${t.message ?: t.javaClass.simpleName}")
+            stopSelf()
+            return START_NOT_STICKY
+        }
         EgboxServer.start(this)
         EgLog.event(this, "service.start", "start", "桥服务前台运行", null)
         return START_STICKY

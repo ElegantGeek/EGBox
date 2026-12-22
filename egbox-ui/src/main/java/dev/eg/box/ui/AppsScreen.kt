@@ -71,7 +71,10 @@ internal fun AppsScreen(
                         .padding(horizontal = 12.dp),
                     horizontalArrangement = Arrangement.End,
                 ) {
-                    TextButton(text = if (showCustom) "收起自定义" else "+ 自定义 CLI", onClick = { showCustom = !showCustom })
+                    TextButton(
+                        text = if (showCustom) "收起自定义" else "+ 自定义 CLI",
+                        onClick = { showCustom = !showCustom },
+                    )
                 }
             }
 
@@ -187,12 +190,7 @@ private fun AppItemCard(
     onUninstall: () -> Unit,
 ) {
     Card(Modifier.padding(horizontal = 12.dp)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -238,18 +236,16 @@ private fun AppItemCard(
                 )
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                val tag = runtimeLabel(app.runtime)
-                if (tag.isNotBlank()) {
-                    Text(
-                        tag,
-                        style = MiuixTheme.textStyles.footnote1,
-                        color = MiuixTheme.colorScheme.primary,
-                    )
-                }
+            val tag = runtimeLabel(app.runtime)
+            if (tag.isNotBlank()) {
+                Text(
+                    tag,
+                    style = MiuixTheme.textStyles.footnote1,
+                    color = MiuixTheme.colorScheme.primary,
+                )
             }
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 when {
                     !app.installed -> TextButton(
                         text = "安装",
@@ -316,12 +312,7 @@ private fun CustomAppCard(
     var error by remember { mutableStateOf("") }
 
     Card(Modifier.padding(horizontal = 12.dp)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Text("自定义 CLI", style = MiuixTheme.textStyles.title2)
             TextField(state = nameState, label = "名称", useLabelAsPlaceholder = true)
             TextField(state = installState, label = "安装命令", useLabelAsPlaceholder = true)
@@ -329,7 +320,11 @@ private fun CustomAppCard(
             TextField(state = loginState, label = "登录命令（可选）", useLabelAsPlaceholder = true)
 
             if (error.isNotBlank()) {
-                Text(error, style = MiuixTheme.textStyles.body2, color = MiuixTheme.colorScheme.error)
+                Text(
+                    error,
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onBackgroundVariant,
+                )
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

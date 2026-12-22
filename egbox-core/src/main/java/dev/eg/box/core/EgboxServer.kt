@@ -24,7 +24,7 @@ object EgboxServer {
     private const val PORT_MIN = 8787
     private const val PORT_MAX = 8899
     private const val SERVER_NAME = "egbox-body"
-    private const val SERVER_VERSION = "1.0.0"
+    private const val SERVER_VERSION = "1.0.1"
 
     private val executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "egbox-server-lifecycle").apply { isDaemon = true }

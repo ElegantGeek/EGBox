@@ -274,7 +274,8 @@ class EgboxTools(private val ctx: Context) {
         @EgmToolParam(description = "要输入的文字") text: String
     ): String = measure("input_text") {
         requireShell()?.let { return@measure it }
-        run("input text '${text.replace(" ", "%s").replace("'", "")}' && echo ok")
+        // input text 约定：空格用 %s 占位；整体用单引号包好，内部单引号转义。
+        run("input text ${shq(text.replace(" ", "%s"))} && echo ok")
     }
 
     @EgmTool(name = "input_key", description = "按键，如 3=HOME、4=BACK、26=POWER。", readOnly = false)
@@ -297,7 +298,7 @@ class EgboxTools(private val ctx: Context) {
     ): String = measure("pkg_list") {
         requireShell()?.let { return@measure it }
         val f = filter ?: ""
-        run(if (f.isEmpty()) "pm list packages" else "pm list packages | grep -i '${f.replace("'", "")}'")
+        run(if (f.isEmpty()) "pm list packages" else "pm list packages | grep -i ${shq(f)}")
     }
 
     @EgmTool(name = "pkg_stop", description = "强制停止一个应用。", readOnly = false)
@@ -305,7 +306,7 @@ class EgboxTools(private val ctx: Context) {
         @EgmToolParam(description = "包名") pkg: String
     ): String = measure("pkg_stop") {
         requireShell()?.let { return@measure it }
-        run("am force-stop $pkg && echo ok")
+        run("am force-stop ${shq(pkg)} && echo ok")
     }
 
     @EgmTool(name = "settings_get", description = "读系统设置。", readOnly = true)
@@ -314,7 +315,7 @@ class EgboxTools(private val ctx: Context) {
         @EgmToolParam(description = "键") key: String
     ): String = measure("settings_get") {
         requireShell()?.let { return@measure it }
-        run("settings get ${ns ?: "global"} $key")
+        run("settings get ${ns ?: "global"} ${shq(key)}")
     }
 
     @EgmTool(name = "settings_put", description = "写系统设置。", readOnly = false)
@@ -324,7 +325,7 @@ class EgboxTools(private val ctx: Context) {
         @EgmToolParam(description = "值") value: String
     ): String = measure("settings_put") {
         requireShell()?.let { return@measure it }
-        run("settings put ${ns ?: "global"} $key '${value.replace("'", "")}' && echo ok")
+        run("settings put ${ns ?: "global"} ${shq(key)} ${shq(value)} && echo ok")
     }
 
     @EgmTool(name = "screencap", description = "截一张 PNG，返回 base64。", readOnly = true)
@@ -427,6 +428,9 @@ class EgboxTools(private val ctx: Context) {
 
     private fun requireRoot(): String? =
         if (Gate.isRoot()) null else "没有 root，该工具不可用。"
+
+    /** sh 单参数单引号转义：包裹在 `'...'` 内，内部单引号 `'\\''` 替换。 */
+    private fun shq(s: String): String = "'" + s.replace("'", "'\\''") + "'"
 
     private fun levelName(): StringBuilder {
         val sb = StringBuilder()

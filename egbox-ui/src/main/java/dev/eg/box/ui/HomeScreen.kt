@@ -16,6 +16,7 @@ import androidx.compose.ui.unit.dp
 import com.elegantgeek.egui.ext.EgCardRow
 import com.elegantgeek.egui.ext.LocalEgPopupDeck
 import dev.eg.box.core.Egbox
+import org.json.JSONArray
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.Button
 import top.yukonga.miuix.kmp.basic.Card
@@ -62,13 +63,10 @@ internal fun HomeScreen(
             contentPadding = innerPadding,
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            // 状态胶囊
             item {
                 Card(Modifier.padding(horizontal = 12.dp)) {
                     Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                     ) {
                         StatusPill(if (serverRunning) "桥 运行中" else "桥 已停止", serverRunning)
@@ -78,7 +76,6 @@ internal fun HomeScreen(
                 }
             }
 
-            // 身体 · MCP + REST
             item {
                 BridgeCard(
                     server = server,
@@ -106,7 +103,6 @@ internal fun HomeScreen(
                 )
             }
 
-            // 容器
             item {
                 ContainerCard(
                     container = container,
@@ -116,7 +112,6 @@ internal fun HomeScreen(
                 )
             }
 
-            // 已装应用
             item {
                 AppsSummaryCard(
                     apps = apps,
@@ -124,7 +119,6 @@ internal fun HomeScreen(
                 )
             }
 
-            // 权限摘要
             item {
                 PermissionSummaryCard(
                     perms = perms,
@@ -158,12 +152,7 @@ private fun BridgeCard(
     val tools = server?.optInt("tools", 0) ?: 0
 
     Card(Modifier.padding(horizontal = 12.dp)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -180,18 +169,16 @@ private fun BridgeCard(
             InfoRow("令牌", maskToken(token), mono = true, valueColor = MiuixTheme.colorScheme.onSurface)
             if (tools > 0) InfoRow("已注册工具", "$tools 个")
 
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(
-                    onClick = {
-                        runCatching {
-                            if (running) Egbox.stopServer(ctx) else Egbox.startServer(ctx)
-                        }
-                        onRefresh()
-                    },
-                    modifier = Modifier.weight(1f),
-                ) {
-                    Text(if (running) "停止桥服务" else "打开桥服务")
-                }
+            Button(
+                onClick = {
+                    runCatching {
+                        if (running) Egbox.stopServer(ctx) else Egbox.startServer(ctx)
+                    }
+                    onRefresh()
+                },
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (running) "停止桥服务" else "打开桥服务")
             }
 
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -237,12 +224,7 @@ private fun ContainerCard(
     val node = container?.optBool("node") == true
 
     Card(Modifier.padding(horizontal = 12.dp)) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -279,7 +261,10 @@ private fun ContainerCard(
                     TextButton(
                         text = "进入终端",
                         onClick = {
-                            launchTerminal(ctx, runCatching { Egbox.containerEnterCommand() }.getOrDefault(""))
+                            launchTerminal(
+                                ctx,
+                                runCatching { Egbox.containerEnterCommand() }.getOrDefault(""),
+                            )
                         },
                         modifier = Modifier.weight(1f),
                     )
@@ -296,10 +281,10 @@ private fun ContainerCard(
 
 @Composable
 private fun AppsSummaryCard(
-    apps: org.json.JSONArray?,
+    apps: JSONArray?,
     onOpenApps: () -> Unit,
 ) {
-    val list = apps ?: org.json.JSONArray()
+    val list = apps ?: JSONArray()
     val installed = buildList {
         for (i in 0 until list.length()) {
             list.optObj(i)?.let { if (it.optBool("installed")) add(it) }
@@ -311,12 +296,7 @@ private fun AppsSummaryCard(
             .padding(bottom = 4.dp),
         onClick = onOpenApps,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -376,12 +356,7 @@ private fun PermissionSummaryCard(
         Modifier.padding(horizontal = 12.dp),
         onClick = onClick,
     ) {
-        Column(
-            Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -395,9 +370,7 @@ private fun PermissionSummaryCard(
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 items.forEach { (label, ok) ->
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        StatusPill(label, ok)
-                    }
+                    StatusPill(label, ok)
                 }
             }
         }

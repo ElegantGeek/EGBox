@@ -26,7 +26,7 @@ command -v qemu-x86_64-static >/dev/null 2>&1 && qemu=yes
 command -v node >/dev/null 2>&1 && node=yes
 printf "QEMU=%s NODE=%s\n" "$qemu" "$node"
 '
-    probe_out="$(proot-distro login "$DEBIAN_DISTRO" $(eg_login_args) -- bash -c "$PROBE" 2>/dev/null || true)"
+    probe_out="$("$(eg_proot_distro)" login "$DEBIAN_DISTRO" $(eg_login_args) -- bash -c "$PROBE" 2>/dev/null || true)"
     case "$probe_out" in *"QEMU=yes"*) qemu=true ;; esac
     case "$probe_out" in *"NODE=yes"*) node=true ;; esac
     if [ "$qemu" != "true" ]; then detail="${detail}${detail:+; }容器内未找到 qemu-x86_64-static"; fi

@@ -1,0 +1,339 @@
+#!/usr/bin/env bash
+# proot-distro（EGBox 内置 shim）— 不依赖 Termux apt，直接用随 APK 打包的
+# 已改前缀 proot（/data/data/eg.box.app）+ 官方 Debian trixie rootfs 压缩包工作。
+#
+# 背景：Termux 官方仓库的 .deb 内文件路径硬编码 ./data/data/com.termux/...，
+# 在改包名 eg.box.app 的 fork 里 `pkg install` 会因 dpkg 无权 stat /data/data/com.termux
+# 而失败（Permission denied）。所以容器链路完全绕开 Termux 的 apt/dpkg：
+#   - proot / loader / libtalloc / libandroid-shmem 由执行器按需从 $EGBOX_BIN_DIR 安装到 $PREFIX；
+#   - Debian rootfs 用官方 proot-distro 发布包（v4.29.0 / debian-trixie / aarch64 / sha256 固定）；
+#   - 解包、登录、挂载参数照搬 proot-distro v4.29.0（-L --kernel-release --link2symlink
+#     --kill-on-exit --rootfs --root-id --cwd=/root + /dev /proc /sys 与 fake sysdata）。
+#
+# 支持的子命令（与现有 scripts/egbox/*.sh 的调用方式兼容）：
+#   proot-distro install debian
+#   proot-distro login debian [--bind src:dst]... [-- cmd args...]
+#   proot-distro list
+# 环境变量覆盖：EGBOX_ROOTFS_URL（自定义 rootfs 下载地址）、EGBOX_ROOTFS_SHA256、
+#              EGBOX_APT_MIRROR（容器内 Debian 源，默认 mirrors.ustc.edu.cn，空串=不改源）
+set -u
+
+SHIM_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=common.sh
+source "$SHIM_DIR/common.sh"
+
+# 关掉 termux-exec：它会改写 exec 路径，干扰 proot（与 proot-distro 官方脚本一致）
+unset LD_PRELOAD
+umask 0022
+
+PROOT_DISTRO_ROOTFS_BASE="${EGBOX_ROOTFS_BASE:-$PREFIX/var/lib/proot-distro/installed-rootfs}"
+ROOTFS_DIR="$PROOT_DISTRO_ROOTFS_BASE/$DEBIAN_DISTRO"
+
+ROOTFS_URL_DEFAULT="https://github.com/termux/proot-distro/releases/download/v4.29.0/debian-trixie-aarch64-pd-v4.29.0.tar.xz"
+ROOTFS_SHA256_DEFAULT="3834a11cbc6496935760bdc20cca7e2c25724d0cd8f5e4926da8fd5ca1857918"
+ROOTFS_URL="${EGBOX_ROOTFS_URL:-$ROOTFS_URL_DEFAULT}"
+ROOTFS_SHA256="${EGBOX_ROOTFS_SHA256:-$ROOTFS_SHA256_DEFAULT}"
+ROOTFS_TARBALL_NAME="debian-trixie-aarch64-pd-v4.29.0.tar.xz"
+ROOTFS_DLCACHE="$PROOT_DISTRO_ROOTFS_BASE/../dlcache"
+FAKE_KERNEL="6.2.1-PRoot-Distro"
+
+msg() { printf '[egbox] proot-distro: %s\n' "$*"; }
+errmsg() { printf '[egbox] proot-distro: %s\n' "$*" >&2; }
+
+# ---------------------------------------------------------------- proot 二进制安装
+# 把随包的 proot 及其 loader / 依赖库安装到 $PREFIX（已存在且大小一致则跳过）。
+ensure_proot() {
+    local ok=1 f
+    local pairs="
+egproot:bin/proot:700
+egproot-loader:libexec/proot/loader:700
+egproot-loader32:libexec/proot/loader32:700
+egproot-libtalloc.so.2:lib/libtalloc.so.2:600
+egproot-libandroid-shmem.so:lib/libandroid-shmem.so:600
+"
+    while IFS= read -r line; do
+        [ -n "$line" ] || continue
+        local src="${line%%:*}" rest="${line#*:}"
+        local rel="${rest%%:*}" mode="${rest##*:}"
+        local dst="$PREFIX/$rel" s="$EGBOX_BIN_DIR/$src"
+        if [ ! -f "$s" ]; then
+            errmsg "缺少随包文件 $EGBOX_BIN_DIR/$src"
+            ok=0; continue
+        fi
+        mkdir -p "$(dirname "$dst")" 2>/dev/null || true
+        if [ ! -f "$dst" ] || [ "$(stat -c %s "$s" 2>/dev/null)" != "$(stat -c %s "$dst" 2>/dev/null)" ]; then
+            cp -f "$s" "$dst" || { errmsg "安装失败：$dst（存储空间不足？）"; ok=0; continue; }
+        fi
+        chmod "$mode" "$dst" 2>/dev/null || true
+    done <<EOF
+$pairs
+EOF
+    [ "$ok" = "1" ] || return 1
+    # 自检：proot 能启动并打印版本（loader 路径/依赖库不对会立刻报错）
+    if ! "$PREFIX/bin/proot" --version >/dev/null 2>"$EGBOX_TMP_DIR/proot-version.err"; then
+        errmsg "proot 自检失败：$(head -c 600 "$EGBOX_TMP_DIR/proot-version.err" 2>/dev/null | tr '\n' ' ')"
+        return 1
+    fi
+    return 0
+}
+
+# ---------------------------------------------------------------- 伪 /proc /sys 数据
+# 照搬 proot-distro v4.29.0 setup_fake_sysdata：Android 上部分 /proc /sys 节点不可读，
+# 用静态文件 bind 进容器，避免 apt / dpkg / node 等读到 EACCES。
+setup_fake_sysdata() {
+    local d
+    for d in proc sys sys/.empty; do
+        mkdir -p "$ROOTFS_DIR/$d"
+        chmod 700 "$ROOTFS_DIR/$d" 2>/dev/null || true
+    done
+    mkdir -p "$ROOTFS_DIR/proc/sys/kernel" "$ROOTFS_DIR/proc/sys/fs" 2>/dev/null || true
+    [ -f "$ROOTFS_DIR/proc/.loadavg" ] || printf '0.12 0.07 0.02 2/165 765\n' > "$ROOTFS_DIR/proc/.loadavg"
+    if [ ! -f "$ROOTFS_DIR/proc/.stat" ]; then
+        cat > "$ROOTFS_DIR/proc/.stat" <<'STAT'
+cpu  1957 0 2877 93280 262 342 254 87 0 0
+cpu0 31 0 226 12027 82 10 4 9 0 0
+cpu1 45 0 664 11144 21 263 233 12 0 0
+cpu2 494 0 537 11283 27 10 3 8 0 0
+cpu3 359 0 234 11723 24 26 5 7 0 0
+cpu4 295 0 268 11772 10 12 2 12 0 0
+cpu5 270 0 251 11833 15 3 1 10 0 0
+cpu6 430 0 520 11386 30 8 1 12 0 0
+cpu7 30 0 172 12108 50 8 1 13 0 0
+ctxt 140223
+btime 1680020856
+processes 772
+procs_running 2
+procs_blocked 0
+STAT
+    fi
+    [ -f "$ROOTFS_DIR/proc/.uptime" ] || printf '93280.00 0.00\n' > "$ROOTFS_DIR/proc/.uptime"
+    [ -f "$ROOTFS_DIR/proc/.version" ] || printf 'Linux version 6.2.1-PRoot-Distro (proot-distro@termux) #1 SMP PREEMPT\n' > "$ROOTFS_DIR/proc/.version"
+    if [ ! -f "$ROOTFS_DIR/proc/.vmstat" ]; then
+        cat > "$ROOTFS_DIR/proc/.vmstat" <<'VMSTAT'
+nr_free_pages 153600
+nr_active_anon 1024
+nr_inactive_anon 2048
+nr_active_file 4096
+nr_inactive_file 8192
+nr_slab_reclaimable 4096
+nr_slab_unreclaimable 2048
+VMSTAT
+    fi
+    [ -f "$ROOTFS_DIR/proc/.sysctl_entry_cap_last_cap" ] || printf '40\n' > "$ROOTFS_DIR/proc/.sysctl_entry_cap_last_cap"
+    [ -f "$ROOTFS_DIR/proc/.sysctl_inotify_max_user_watches" ] || printf '65536\n' > "$ROOTFS_DIR/proc/.sysctl_inotify_max_user_watches"
+}
+
+# ---------------------------------------------------------------- install
+cmd_install() {
+    local distro="${1:-$DEBIAN_DISTRO}"
+    [ "$distro" = "$DEBIAN_DISTRO" ] || { errmsg "只支持内置的 $DEBIAN_DISTRO 发行版（收到：$distro）"; return 1; }
+    if [ -x "$ROOTFS_DIR/bin/bash" ] || [ -x "$ROOTFS_DIR/usr/bin/bash" ]; then
+        msg "Debian rootfs 已存在：$ROOTFS_DIR"
+        return 0
+    fi
+    mkdir -p "$PROOT_DISTRO_ROOTFS_BASE" "$ROOTFS_DLCACHE" "$EGBOX_TMP_DIR" || { errmsg "创建目录失败"; return 1; }
+
+    if ! ensure_proot; then
+        errmsg "proot 运行环境准备失败"
+        return 1
+    fi
+
+    # 空间检查：解包后约 350MB，要求可用空间 ≥ 900MB
+    local avail_kb
+    avail_kb="$(df -Pk "$PREFIX" 2>/dev/null | awk 'NR==2 {print $4}')"
+    case "${avail_kb:-}" in
+        ''|*[!0-9]*) ;;
+        *) if [ "$avail_kb" -lt 921600 ]; then
+               errmsg "存储空间不足：可用 $((avail_kb / 1024))MB，至少需要 900MB"
+               return 1
+           fi ;;
+    esac
+
+    local tarball="$ROOTFS_DLCACHE/$ROOTFS_TARBALL_NAME"
+
+    # 下载（已校验过则复用缓存）
+    local need_dl=1
+    if [ -f "$tarball" ] && [ "$(sha256sum "$tarball" 2>/dev/null | awk '{print $1}')" = "$ROOTFS_SHA256" ]; then
+        msg "复用已校验的 rootfs 缓存：$tarball"
+        need_dl=0
+    fi
+    if [ "$need_dl" = "1" ]; then
+        rm -f "$tarball"
+        msg "下载 Debian rootfs（约 35MB）：$ROOTFS_URL"
+        if ! curl -fL -C - --retry 3 --retry-delay 2 --connect-timeout 20 -m 1800 \
+                -o "$tarball" "$ROOTFS_URL" 2>&1 | tail -n 1; then
+            rm -f "$tarball"
+            errmsg "rootfs 下载失败：$ROOTFS_URL"
+            return 1
+        fi
+        local got
+        got="$(sha256sum "$tarball" 2>/dev/null | awk '{print $1}')"
+        if [ "$got" != "$ROOTFS_SHA256" ]; then
+            rm -f "$tarball"
+            errmsg "rootfs sha256 校验失败：期望 $ROOTFS_SHA256 实际 ${got:-<空>}"
+            return 1
+        fi
+        msg "rootfs 下载完成并通过 sha256 校验"
+    fi
+
+    # 解包：用 proot --link2symlink 跑 tar（rootfs 内硬链接转符号链接，Android 无权限建硬链）
+    local stage="$PROOT_DISTRO_ROOTFS_BASE/.staging-$DEBIAN_DISTRO-$$"
+    rm -rf "$stage"; mkdir -p "$stage" || { errmsg "创建 staging 目录失败"; return 1; }
+    msg "解包 rootfs → $ROOTFS_DIR"
+    export PROOT_TMP_DIR="$EGBOX_TMP_DIR"; mkdir -p "$PROOT_TMP_DIR"
+    export PROOT_L2S_DIR="$stage/.l2s"; mkdir -p "$PROOT_L2S_DIR"
+    local tar_log="$EGBOX_TMP_DIR/rootfs-extract.log"
+    if ! "$PREFIX/bin/proot" --link2symlink \
+            tar -C "$stage" --warning=no-unknown-keyword --delay-directory-restore \
+                --preserve-permissions --exclude=dev \
+                --strip-components=1 -xJf "$tarball" >"$tar_log" 2>&1; then
+        errmsg "rootfs 解包失败：$(tail -n 5 "$tar_log" 2>/dev/null | tr '\n' ' ')"
+        cat "$tar_log" >> "$EGBOX_LOG_DIR/container.log" 2>/dev/null || true
+        rm -rf "$stage"
+        return 1
+    fi
+    rm -rf "$stage/.l2s"
+    if [ ! -d "$stage/etc" ]; then
+        errmsg "rootfs 结构异常（解包后无 /etc）"
+        rm -rf "$stage"
+        return 1
+    fi
+    chmod 755 "$stage" 2>/dev/null || true
+    rm -rf "$ROOTFS_DIR" 2>/dev/null || true
+    if [ -e "$ROOTFS_DIR" ]; then
+        errmsg "旧 rootfs 目录无法删除：$ROOTFS_DIR（请检查占用/权限）"
+        rm -rf "$stage"
+        return 1
+    fi
+    mv "$stage" "$ROOTFS_DIR" || { errmsg "移动 rootfs 到目标目录失败"; rm -rf "$stage"; return 1; }
+    if [ ! -f "$ROOTFS_DIR/etc/os-release" ]; then
+        errmsg "rootfs 结构异常（缺少 /etc/os-release）"
+        return 1
+    fi
+    msg "rootfs 解包完成"
+
+    # 容器内基础配置：目录 / 权限 / DNS / apt 源（中国大陆镜像，失败时由 bootstrap 回退官方源）
+    mkdir -p "$ROOTFS_DIR/mnt/egbox" "$ROOTFS_DIR/root" "$ROOTFS_DIR/tmp" "$ROOTFS_DIR/.l2s" 2>/dev/null || true
+    chmod 1777 "$ROOTFS_DIR/tmp" 2>/dev/null || true
+    chmod 755 "$ROOTFS_DIR/mnt/egbox" "$ROOTFS_DIR/root" 2>/dev/null || true
+    setup_fake_sysdata
+
+    mkdir -p "$ROOTFS_DIR/etc/apt/sources.list.d"
+    if [ -f "$ROOTFS_DIR/etc/apt/sources.list" ] && [ ! -f "$ROOTFS_DIR/etc/apt/sources.list.egbox-orig" ]; then
+        cp -f "$ROOTFS_DIR/etc/apt/sources.list" "$ROOTFS_DIR/etc/apt/sources.list.egbox-orig" 2>/dev/null || true
+    fi
+    local mirror="${EGBOX_APT_MIRROR-mirrors.ustc.edu.cn}"
+    if [ -n "$mirror" ]; then
+        cat > "$ROOTFS_DIR/etc/apt/sources.list" <<EOF
+deb http://$mirror/debian/ trixie main contrib non-free non-free-firmware
+deb http://$mirror/debian/ trixie-updates main contrib non-free non-free-firmware
+deb http://$mirror/debian-security/ trixie-security main contrib non-free non-free-firmware
+EOF
+        chmod 644 "$ROOTFS_DIR/etc/apt/sources.list" 2>/dev/null || true
+    fi
+    printf '%s\n' "$ROOTFS_URL" > "$ROOTFS_DIR/.egbox-rootfs-url" 2>/dev/null || true
+    chmod 644 "$ROOTFS_DIR/.egbox-rootfs-url" 2>/dev/null || true
+    msg "Debian rootfs 安装完成"
+    return 0
+}
+
+# ---------------------------------------------------------------- login
+cmd_login() {
+    [ $# -ge 1 ] || { errmsg "login 需要发行版名"; return 1; }
+    local distro="$1"; shift
+    [ "$distro" = "$DEBIAN_DISTRO" ] || { errmsg "只支持内置的 $DEBIAN_DISTRO 发行版（收到：$distro）"; return 1; }
+    if [ ! -d "$ROOTFS_DIR/etc" ]; then
+        errmsg "Debian rootfs 未安装（$ROOTFS_DIR），请先执行容器初始化"
+        return 1
+    fi
+    if ! ensure_proot; then
+        errmsg "proot 运行环境准备失败"
+        return 1
+    fi
+
+    local user_binds=()
+    local cmd=()
+    while [ $# -gt 0 ]; do
+        case "$1" in
+            --bind)
+                [ $# -ge 2 ] && { user_binds+=("$2"); shift 2; } || { shift; }
+                ;;
+            --bind=*)
+                user_binds+=("${1#--bind=}"); shift
+                ;;
+            --)
+                shift; cmd=("$@"); break
+                ;;
+            *)
+                cmd=("$@"); break
+                ;;
+        esac
+    done
+
+    [ -d "$ROOTFS_DIR/.l2s" ] || mkdir -p "$ROOTFS_DIR/.l2s" 2>/dev/null || true
+    setup_fake_sysdata
+    export PROOT_TMP_DIR="$PREFIX/tmp"; mkdir -p "$PROOT_TMP_DIR" 2>/dev/null || true
+    export PROOT_L2S_DIR="$ROOTFS_DIR/.l2s"
+
+    # 每次登录刷新一份 resolv.conf 并 bind 进容器
+    local resolv="$EGBOX_TMP_DIR/container-resolv.conf"
+    mkdir -p "$EGBOX_TMP_DIR" 2>/dev/null || true
+    printf 'nameserver 223.5.5.5\nnameserver 119.29.29.29\nnameserver 8.8.8.8\n' > "$resolv" 2>/dev/null || true
+
+    local args=(
+        -L
+        "--kernel-release=$FAKE_KERNEL"
+        --link2symlink
+        --kill-on-exit
+        "--rootfs=$ROOTFS_DIR"
+        --root-id
+        --cwd=/root
+        --bind=/dev
+        --bind=/dev/urandom:/dev/random
+        --bind=/proc
+        --bind=/proc/self/fd:/dev/fd
+        --bind=/proc/self/fd/0:/dev/stdin
+        --bind=/proc/self/fd/1:/dev/stdout
+        --bind=/proc/self/fd/2:/dev/stderr
+        --bind=/sys
+        "--bind=$ROOTFS_DIR/proc/.loadavg:/proc/loadavg"
+        "--bind=$ROOTFS_DIR/proc/.stat:/proc/stat"
+        "--bind=$ROOTFS_DIR/proc/.uptime:/proc/uptime"
+        "--bind=$ROOTFS_DIR/proc/.version:/proc/version"
+        "--bind=$ROOTFS_DIR/proc/.vmstat:/proc/vmstat"
+        "--bind=$ROOTFS_DIR/proc/.sysctl_entry_cap_last_cap:/proc/sys/kernel/cap_last_cap"
+        "--bind=$ROOTFS_DIR/proc/.sysctl_inotify_max_user_watches:/proc/sys/fs/inotify/max_user_watches"
+        "--bind=$ROOTFS_DIR/sys/.empty:/sys/fs/selinux"
+        "--bind=$resolv:/etc/resolv.conf"
+    )
+    local b
+    for b in "${user_binds[@]+"${user_binds[@]}"}"; do
+        args+=("--bind=$b")
+    done
+    if [ "${#cmd[@]}" -eq 0 ]; then
+        cmd=("/bin/bash")
+    fi
+
+    exec "$PREFIX/bin/proot" "${args[@]}" \
+        /usr/bin/env -i \
+            HOME=/root \
+            LANG=C.UTF-8 \
+            PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            "TERM=${TERM:-xterm-256color}" \
+            TMPDIR=/tmp \
+            "${cmd[@]}"
+}
+
+# ---------------------------------------------------------------- main
+sub="${1:-}"; [ $# -gt 0 ] && shift
+case "$sub" in
+    install) cmd_install "$@" ;;
+    login)   cmd_login "$@" ;;
+    prepare) ensure_proot ;;
+    list)    printf '%s\n' "  $DEBIAN_DISTRO  Debian (trixie)  [EGBox bundled]" ;;
+    --version|-v) printf 'proot-distro (EGBox bundled shim) 4.29.0-egbox\n' ;;
+    ''|-h|--help)
+        printf 'usage: proot-distro <install|login|list|prepare> [args...]\n' ;;
+    *)
+        errmsg "不支持的子命令：$sub"; exit 1 ;;
+esac

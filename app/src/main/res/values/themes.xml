@@ -46,4 +46,23 @@
         <item name="extraKeysButtonActiveBackgroundColor">@color/grey_500</item>
     </style>
 
+    <!--
+      EGBox 独立 Compose（Miuix）界面主题：只挂在 EgboxMainActivity 上。
+      不继承 Termux 的红色 colorPrimary / red_800 状态栏；状态栏 / 导航栏透明，
+      edge-to-edge 由 Activity 里 setDecorFitsSystemWindows(false) 配合 Compose 内边距处理。
+    -->
+    <style name="Theme.EGBox.DayNight.NoActionBar" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/egbox_neutral</item>
+        <item name="colorPrimaryVariant">@color/egbox_neutral</item>
+        <item name="colorOnPrimary">@android:color/white</item>
+
+        <item name="android:windowBackground">@color/egbox_window_light</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+
+        <item name="windowActionBar">false</item>
+        <item name="windowNoTitle">true</item>
+    </style>
+
 </resources>

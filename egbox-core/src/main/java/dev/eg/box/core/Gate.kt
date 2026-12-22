@@ -289,13 +289,21 @@ object Gate {
     // ---------------------------------------------------------------- 系统检测
 
     /** 当前能看到的桌面应用数量，用来判断「应用列表」有没有被 ROM 拦。 */
+    @Volatile private var appCountCache: Int = -1
+    @Volatile private var appCountAt: Long = 0
+
     fun appCount(c: Context): Int {
-        return try {
+        val now = System.currentTimeMillis()
+        appCountCache.let { if (it >= 0 && now - appCountAt < 20_000L) return it }
+        val v = try {
             val main = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
             c.packageManager.queryIntentActivities(main, PackageManager.MATCH_ALL).size
         } catch (_: Throwable) {
             0
         }
+        appCountCache = v
+        appCountAt = now
+        return v
     }
 
     fun appsPermGranted(c: Context): Boolean {

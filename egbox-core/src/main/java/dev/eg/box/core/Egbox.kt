@@ -24,6 +24,10 @@ object Egbox {
     @Volatile private var appContext: Context? = null
     @Volatile private var toastListener: ((String) -> Unit)? = null
 
+    // 快照轮询（UI 每 ~1.5s 一次）的短 TTL 缓存：避免每轮读日志盘 / 重算统计。
+    @Volatile private var statsCache: String = ""
+    @Volatile private var statsCacheAt: Long = 0
+
     // ------------------------------------------------------------ 生命周期
 
     /** Application.onCreate 调用：建目录、打开 EGLC、接 EGK 保活、写初始 event。 */
@@ -78,8 +82,8 @@ object Egbox {
     /** 给 AI 的连接提示词：端点、令牌、自查顺序、权限引导。 */
     fun aiPrompt(ctx: Context): String {
         val token = EgboxServer.getToken(ctx)
-        val mcp = "http://127.0.0.1:${if (EgboxServer.mcpPort > 0) EgboxServer.mcpPort else 8787}/mcp"
-        val rest = "http://127.0.0.1:${if (EgboxServer.restPort > 0) EgboxServer.restPort else 8788}"
+        val mcp = "http://127.0.0.1:${if (EgboxServer.mcpPort > 0) EgboxServer.mcpPort else 8788}/mcp"
+        val rest = "http://127.0.0.1:${if (EgboxServer.restPort > 0) EgboxServer.restPort else 8789}"
         return buildString {
             append("你正在通过 EGBox 本地桥控制这台 Android 设备。\n")
             append("MCP 端点：$mcp\n")
@@ -179,7 +183,8 @@ object Egbox {
                         arrayListOf("-lc", command)
                     )
                     putExtra("eg.box.app.execute.cwd", home)
-                    putExtra("eg.box.app.execute.session_action", 0)
+                    // TermuxService 以 getStringExtra 读取 session_action；0 = 新开会话并打开 Activity。
+                    putExtra("eg.box.app.execute.session_action", "0")
                 }
                 ContextCompatStartForeground(ctx, svc)
             } catch (t: Throwable) {
@@ -202,7 +207,7 @@ object Egbox {
     /** 组装契约 §5 的 snapshot JSON。 */
     fun snapshotJson(ctx: Context): String {
         val root = JSONObject()
-        root.put("version", "1.0.0-egbox")
+        root.put("version", "1.0.1-egbox")
         root.put("pkg", PKG)
         root.put("prefix", PREFIX)
 
@@ -275,7 +280,10 @@ object Egbox {
     // ------------------------------------------------------------ 内部
 
     private fun logsSnapshot(ctx: Context): JSONObject {
-        val stats = try { JSONObject(EgLog.stats(ctx)) } catch (_: Throwable) { JSONObject() }
+        val now = System.currentTimeMillis()
+        val statsRaw = if (statsCache.isNotEmpty() && now - statsCacheAt < 3_000L) statsCache
+        else EgLog.stats(ctx).also { statsCache = it; statsCacheAt = now }
+        val stats = try { JSONObject(statsRaw) } catch (_: Throwable) { JSONObject() }
         val st = if (stats.has("stats")) stats.optJSONObject("stats") ?: JSONObject() else stats
         return JSONObject()
             .put("dir", EgLog.logsDir(ctx).absolutePath)

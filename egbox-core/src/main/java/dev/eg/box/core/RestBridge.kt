@@ -260,7 +260,7 @@ class RestBridge(
             } catch (_: Throwable) {
             }
         }
-        return start
+        throw IllegalStateException("REST 端口区间 $start-$end 均被占用，无法绑定")
     }
 
     private data class RestResult(val code: Int, val body: String)
