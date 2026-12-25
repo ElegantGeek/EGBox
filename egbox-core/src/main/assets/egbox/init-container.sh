@@ -65,9 +65,10 @@ fi
 
 # 3) 容器内运行时引导 ---------------------------------------------------------
 egstep "init" "progress" "容器内安装通用运行时（qemu / Node 24 / Python3 / git / curl …）"
+eg_init_login_args
 BOOTSTRAP="$EGBOX_MNT/bin/container-bootstrap.sh"
 BOOT_OUT="$EGBOX_TMP_DIR/container-bootstrap.log"
-"$PD" login "$DEBIAN_DISTRO" $(eg_login_args) -- bash "$BOOTSTRAP" >"$BOOT_OUT" 2>&1
+"$PD" login "$DEBIAN_DISTRO" "${EG_LOGIN_ARGS[@]}" -- bash "$BOOTSTRAP" >"$BOOT_OUT" 2>&1
 BOOT_RC=$?
 tail -n 30 "$BOOT_OUT" 2>/dev/null | while IFS= read -r l; do printf '[egbox] %s\n' "$l"; done
 if [ "$BOOT_RC" -ne 0 ]; then
@@ -89,7 +90,7 @@ node -v; npm -v; python3 -V; pipx --version; git --version; curl --version | hea
 qemu-x86_64-static --version | head -1
 '
 CHECK_OUT="$EGBOX_TMP_DIR/container-check.log"
-"$PD" login "$DEBIAN_DISTRO" $(eg_login_args) -- bash -c "$CHECK" >"$CHECK_OUT" 2>&1
+"$PD" login "$DEBIAN_DISTRO" "${EG_LOGIN_ARGS[@]}" -- bash -c "$CHECK" >"$CHECK_OUT" 2>&1
 CHECK_RC=$?
 if [ "$CHECK_RC" -ne 0 ]; then
     tail -n 10 "$CHECK_OUT" 2>/dev/null | while IFS= read -r l; do eglog "$l"; done

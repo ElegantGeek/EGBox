@@ -13,15 +13,15 @@ ALLOWED_TYPES = {
 ALLOWED_RUNTIMES = {"node", "python", "native", "qemu-x64", "script"}
 ALLOWED_LOGIN = {"qr", "terminal", "url", "none"}
 
-# 各类型必填字段
+# 各类型必填字段（支持顶层或 source.* 两种布局，校验逻辑见 _check_required）
 REQUIRED_BY_TYPE = {
     "npm-global": ["pkg"],
     "npm-tarball": ["pkg"],
     "pipx": ["pkg"],
     "pip": ["pkg"],
     "apt": ["pkg"],
-    "curl-sh": ["source.url"],
-    "binary": ["source.urlTemplate"],
+    "curl-sh": ["url|scriptUrl"],
+    "binary": ["urlTemplate|url"],
     "git": ["repo"],
     "custom": ["installCmd"],
 }
@@ -34,6 +34,22 @@ def dig(obj, dotted):
             return None
         cur = cur[part]
     return cur
+
+
+def opt_field(app, key):
+    """与安装器 Engine._opt 对齐：顶层非空优先，其次 source[key] 非空。"""
+    v = app.get(key)
+    if v is None or v == "":
+        src = app.get("source")
+        if isinstance(src, dict):
+            sv = src.get(key)
+            if sv is not None and sv != "":
+                return sv
+    return v
+
+
+def _looks_like_url_or_path(u):
+    return isinstance(u, str) and ("://" in u or u.startswith("/"))
 
 
 def validate(catalog):
@@ -77,9 +93,40 @@ def validate(catalog):
             errors.append("%s login 必须为对象" % prefix)
         elif login.get("type") and login["type"] not in ALLOWED_LOGIN:
             errors.append("%s 未知 login.type: %s" % (prefix, login["type"]))
-        for field in REQUIRED_BY_TYPE.get(t or "", []):
-            if dig(app, field) in (None, ""):
-                errors.append("%s (%s) 缺少必填字段 %s" % (prefix, t, field))
+        for spec in REQUIRED_BY_TYPE.get(t or "", []):
+            keys = spec.split("|")
+            val = next((opt_field(app, k) for k in keys if opt_field(app, k) not in (None, "")), None)
+            if val is None:
+                label = " 或 ".join(keys)
+                errors.append("%s (%s) 缺少必填字段 %s（顶层或 source 下均可）" % (prefix, t, label))
+        if t == "curl-sh":
+            u = opt_field(app, "url") or opt_field(app, "scriptUrl")
+            if u and not _looks_like_url_or_path(u):
+                errors.append("%s (curl-sh) url 不是合法 URL 或路径: %r" % (prefix, u))
+        elif t == "binary":
+            u = opt_field(app, "urlTemplate") or opt_field(app, "url")
+            if u and not _looks_like_url_or_path(u):
+                errors.append("%s (binary) urlTemplate/url 不是合法 URL: %r" % (prefix, u))
+        if t in ("curl-sh", "binary") and (not isinstance(bins, list) or not bins):
+            errors.append("%s (%s) 缺少非空 bins 数组（用于链接可执行入口）" % (prefix, t))
+        # 可选字段类型校验（不破坏原有必填规则）
+        opt_type_checks = {
+            "archMap": dict, "args": list, "pipArgs": list, "env": dict,
+        }
+        for k, typ in opt_type_checks.items():
+            if app.get(k) is not None and not isinstance(app.get(k), typ):
+                errors.append("%s 字段 %s 必须为 %s" % (prefix, k, typ.__name__))
+        for k in ("binPath", "tag", "strip", "sha256", "installDir", "binDir", "version"):
+            v = app.get(k)
+            if v is not None and not isinstance(v, (str, int)):
+                errors.append("%s 字段 %s 必须为字符串或数字" % (prefix, k))
+        if t == "binary":
+            tpl = opt_field(app, "urlTemplate") or opt_field(app, "url")
+            if tpl is not None and not isinstance(tpl, str):
+                errors.append("%s (binary) urlTemplate/url 必须为字符串" % prefix)
+        src = app.get("source")
+        if src is not None and not isinstance(src, dict):
+            errors.append("%s source 必须为对象" % prefix)
         if app.get("verified") not in (True, False, "partial", None):
             warnings.append("%s verified 取值非常规: %s" % (prefix, app.get("verified")))
     return errors, warnings

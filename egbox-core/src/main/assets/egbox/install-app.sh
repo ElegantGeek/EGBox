@@ -1,8 +1,11 @@
 #!/usr/bin/env bash
 # install-app.sh — 通用安装引擎宿主包装器。
-# 用法：install-app.sh [result.json]
-# Kotlin 把 recipe JSON 写到 $EGBOX_DIR/tmp/recipe.json（容器内 /mnt/egbox/tmp/recipe.json），
-# 再调用本脚本；结果 JSON 写到 /mnt/egbox/tmp/result-<id>.json（宿主即 $EGBOX_DIR/tmp/）。
+# 脚本自身入参顺序（与容器内 Python 位置不同，注意转换）：
+#   $1 result.json：可选，容器内结果 JSON 路径；非空时才作为结果文件传给 container-install.py。
+#   $2 recipe.json：可选，容器内 recipe 路径，默认 /mnt/egbox/tmp/recipe.json。
+# 传给容器内 container-install.py 时位置为 `<recipe> [result]`：
+#   - $1 非空：container-install.py "$RECIPE" "$RESULT"（recipe 在前、result 在后）
+#   - $1 为空：container-install.py "$RECIPE"（绝不传空字符串占位导致位置左移）
 set -u
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -10,9 +13,13 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$SCRIPT_DIR/common.sh"
 
 RESULT="${1:-}"
-EXTRA=()
-if [ -n "$RESULT" ]; then EXTRA+=("$RESULT"); fi
+RECIPE="${2:-/mnt/egbox/tmp/recipe.json}"
+eg_init_login_args
 
-# shellcheck disable=SC2086
-exec "$(eg_proot_distro)" login "$DEBIAN_DISTRO" $(eg_login_args) -- \
-    python3 /mnt/egbox/bin/container-install.py "/mnt/egbox/tmp/recipe.json" "${EXTRA[@]}"
+if [ -n "$RESULT" ]; then
+    exec "$(eg_proot_distro)" login "$DEBIAN_DISTRO" "${EG_LOGIN_ARGS[@]}" -- \
+        python3 /mnt/egbox/bin/container-install.py "$RECIPE" "$RESULT"
+else
+    exec "$(eg_proot_distro)" login "$DEBIAN_DISTRO" "${EG_LOGIN_ARGS[@]}" -- \
+        python3 /mnt/egbox/bin/container-install.py "$RECIPE"
+fi

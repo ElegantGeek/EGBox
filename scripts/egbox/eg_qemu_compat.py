@@ -11,6 +11,7 @@
 # 幂等：已适配的环境重复调用只读校验，毫秒级返回。
 import json
 import os
+import platform
 import shutil
 import subprocess
 import sys
@@ -34,6 +35,11 @@ APT_OPTS = [
 
 def log(msg):
     print("[compat] %s" % msg, flush=True)
+
+
+def is_native_x86_64():
+    """宿主/容器本身就是 x86_64：豆包 x64 资产可原生直跑，无需 qemu shim 与 amd64 补库。"""
+    return platform.machine().lower() in ("x86_64", "amd64")
 
 
 def ensure_shim():
@@ -110,6 +116,11 @@ def doubao_wrapper_lines(install_dir, binary=None):
     return [
         "export HOME=/root",
         'export LD_LIBRARY_PATH="%s${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"' % install_dir,
+        # 原生 x86_64：直接 exec 二进制，不挂 shim / 不走 qemu
+        'if [ "$(uname -m)" = "x86_64" ]; then',
+        '  exec "%s" "$@"' % binary,
+        "fi",
+        # ARM64 等非原生平台：走 qemu 转发分支
         'if [ -f "%s" ]; then' % SHIM_DST,
         '  export LD_PRELOAD="%s${LD_PRELOAD:+:$LD_PRELOAD}"' % SHIM_DST,
         '  export EG_QEMU_BIN="%s"' % QEMU_BIN,
@@ -135,9 +146,19 @@ def write_doubao_wrappers(install_dir, bin_name="dcli"):
                             names.append(n)
                 except Exception:
                     pass
+    content = "#!/usr/bin/env bash\nset -u\n" + "\n".join(doubao_wrapper_lines(install_dir, binary)) + "\n"
     for name in names:
         path = os.path.join("/usr/local/bin", name)
-        content = "#!/usr/bin/env bash\nset -u\n" + "\n".join(doubao_wrapper_lines(install_dir, binary)) + "\n"
+        # 幂等：内容与权限均无变化时不动文件（mtime/inode 不变）
+        if os.path.isfile(path):
+            try:
+                with open(path, encoding="utf-8") as f:
+                    old = f.read()
+                old_mode = os.stat(path).st_mode
+                if old == content and (old_mode & 0o777) == 0o755:
+                    continue
+            except OSError:
+                pass
         tmp = path + ".egbox.tmp"
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write(content)
@@ -147,13 +168,15 @@ def write_doubao_wrappers(install_dir, bin_name="dcli"):
 
 
 def ensure_doubao_runtime(install_dir, bin_name="dcli", progress=None):
-    ensure_shim()
-    if missing_amd64_libs():
-        if progress:
-            progress("首次适配：正在自动补齐 x86_64 网络组件（约 1 分钟）…")
-        ok, detail = ensure_amd64_deps()
-        if not ok:
-            raise RuntimeError("x86_64 网络组件自动安装失败：%s" % detail)
+    # 原生 x86_64：无需部署 qemu shim，也不补 amd64 网络库
+    if not is_native_x86_64():
+        ensure_shim()
+        if missing_amd64_libs():
+            if progress:
+                progress("首次适配：正在自动补齐 x86_64 网络组件（约 1 分钟）…")
+            ok, detail = ensure_amd64_deps()
+            if not ok:
+                raise RuntimeError("x86_64 网络组件自动安装失败：%s" % detail)
     write_doubao_wrappers(install_dir, bin_name=bin_name)
     # 快速校验私有 /dev/shm 是否可写（proot-distro 已负责挂载，老脚本漏挂时提前暴露真实原因）
     shm_test = "/dev/shm/.egbox_rw_test_%d" % os.getpid()
@@ -195,13 +218,16 @@ def main(argv):
         if i + 1 < len(args):
             app_id = args[i + 1]
     try:
-        ensure_shim()
-        if missing_amd64_libs():
-            log("正在补齐 x86_64 网络组件…")
-        ok, detail = ensure_amd64_deps()
-        if not ok:
-            print("EG_COMPAT_FAIL: %s" % detail, flush=True)
-            return 1
+        if not is_native_x86_64():
+            ensure_shim()
+            if missing_amd64_libs():
+                log("正在补齐 x86_64 网络组件…")
+            ok, detail = ensure_amd64_deps()
+            if not ok:
+                print("EG_COMPAT_FAIL: %s" % detail, flush=True)
+                return 1
+        else:
+            ok, detail = True, ""
         if not ensure_only:
             inst = find_install_dir(app_id)
             if not inst or not os.path.isfile(os.path.join(inst, "doubao")):

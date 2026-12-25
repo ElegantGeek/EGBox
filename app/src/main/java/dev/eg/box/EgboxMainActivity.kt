@@ -2,13 +2,11 @@ package dev.eg.box
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
-import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.core.view.WindowCompat
 import com.termux.app.EgboxTermuxHooks
 import dev.eg.box.core.Egbox
 import dev.eg.box.ui.EgboxApp
-import dev.eg.box.ui.EgboxDeckHolder
 
 /** Host activity for the EGUI (Compose + Miuix) UI layer. */
 class EgboxMainActivity : ComponentActivity() {
@@ -19,9 +17,6 @@ class EgboxMainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         setContent {
             EgboxApp()
-            BackHandler(enabled = EgboxDeckHolder.canHandleBack) {
-                EgboxDeckHolder.handleBack()
-            }
         }
         try {
             if (!Egbox.isServerRunning(this)) Egbox.startServer(this)

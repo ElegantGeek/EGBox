@@ -37,6 +37,8 @@ def main() -> int:
     ap.add_argument("--input", default=None, help="official bootstrap-aarch64.zip")
     ap.add_argument("--output", default=DEFAULT_OUTPUT)
     ap.add_argument("--download-to", default="/tmp/bootstrap-aarch64.zip")
+    ap.add_argument("--allow-unverified-input", action="store_true",
+                    help="Skip official SHA-256 verification for --input (debug only)")
     args = ap.parse_args()
 
     src = args.input
@@ -48,8 +50,8 @@ def main() -> int:
     with open(src, "rb") as f:
         raw = f.read()
     digest = hashlib.sha256(raw).hexdigest()
-    if digest != OFFICIAL_SHA256 and not args.input:
-        raise SystemExit(f"unexpected official zip sha256: {digest}")
+    if digest != OFFICIAL_SHA256 and not args.allow_unverified_input:
+        raise SystemExit(f"unexpected official zip sha256: {digest} (expected {OFFICIAL_SHA256})")
     else:
         print(f"input: {src} sha256={digest}")
 

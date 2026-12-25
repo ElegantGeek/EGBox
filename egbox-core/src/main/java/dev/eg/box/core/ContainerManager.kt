@@ -11,11 +11,13 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - install / rebuild / delete 为异步（后台线程，不阻塞主线程）；进度与状态写
  *   state.json 的 `container` 对象；EGLC event: container.init.start/end/fail。
  * - 状态机：none / installing / ready / error。
- * - 脚本由 [RecipeRunner.ensureScripts] 从 assets/egbox 解压到 $egboxDir/bin。
+ * - 全局 installing 互斥锁贯穿整个 初始化 / 删除 / 重建 生命周期，杜绝边装边删。
+ * - 脚本由 [RecipeRunner.ensureScripts] 从 assets/egbox 原子同步到 $egboxDir/bin。
  */
 object ContainerManager {
 
     private val installing = AtomicBoolean(false)
+    private val stateLock = Any()
 
     private fun defaultState(): JSONObject = JSONObject()
         .put("state", "none")
@@ -27,13 +29,26 @@ object ContainerManager {
         .put("installing", false)
         .put("updatedAt", 0L)
 
-    private fun loadState(ctx: Context): JSONObject {
-        val root = RecipeRunner.readJson(RecipeRunner.stateJson(ctx), JSONObject())
+    private fun hasValidRootfs(ctx: Context): Boolean {
+        val markers = listOf("usr/bin/bash", "bin/bash", "usr/bin/sh", "bin/sh")
+        return listOf(rootfsDir(ctx), altRootfsDir(ctx)).any { dir ->
+            markers.any { m -> File(dir, m).exists() }
+        }
+    }
+
+    private fun loadState(ctx: Context): JSONObject = synchronized(stateLock) {
+        val root = RecipeRunner.readState(ctx)
         val c = root.optJSONObject("container") ?: defaultState()
-        // 兜底：state.json 缺失但 rootfs 已存在，视为 ready
-        if (!c.optBoolean("rootfs", false) && (rootfsDir(ctx).exists() || altRootfsDir(ctx).exists())) {
+        // 兜底：state.json 缺失但完整 rootfs 已存在（关键解释器存在，非空目录/半截解压），视为 ready
+        if (!c.optBoolean("rootfs", false) && hasValidRootfs(ctx) && !c.optBoolean("installing", false)) {
             c.put("rootfs", true)
             if (c.optString("state") == "none") c.put("state", "ready")
+        }
+        // 若记录的 rootfs=true 但关键文件已被删掉/损坏且当前不在安装中，不虚报 ready
+        if (c.optBoolean("rootfs", false) && c.optString("state") == "ready" &&
+            !c.optBoolean("installing", false) && !hasValidRootfs(ctx)
+        ) {
+            c.put("rootfs", false).put("state", "none")
         }
         // 旧版本失败日志被整段写入 detail；容器已就绪时清掉脏日志，避免 UI 显示历史报错。
         if (c.optString("state") == "ready") {
@@ -42,13 +57,22 @@ object ContainerManager {
                 c.put("detail", "proot · qemu · Node 24 · Python3 已验证就绪")
             }
         }
-        return c
+        JSONObject(c.toString())
     }
 
     private fun saveState(ctx: Context, c: JSONObject) {
-        val root = RecipeRunner.readJson(RecipeRunner.stateJson(ctx), JSONObject())
-        root.put("container", c)
-        RecipeRunner.writeJsonAtomic(RecipeRunner.stateJson(ctx), root)
+        synchronized(stateLock) {
+            RecipeRunner.updateState(ctx) { root -> root.put("container", JSONObject(c.toString())) }
+        }
+    }
+
+    /** 读-改-写 state 的一体化入口（在 stateLock 内完成 loadState + saveState，杜绝并发交错覆盖）。 */
+    private inline fun mutateState(ctx: Context, crossinline block: (JSONObject) -> Unit) {
+        synchronized(stateLock) {
+            val c = loadState(ctx)
+            block(c)
+            saveState(ctx, c)
+        }
     }
 
     private fun rootfsDir(ctx: Context): File =
@@ -67,92 +91,148 @@ object ContainerManager {
 
     fun ensureScripts(ctx: Context) = RecipeRunner.ensureScripts(ctx)
 
-    // ------------------------------------------------------------ 初始化
+    // ------------------------------------------------------------ 初始化 / 删除 / 重建
 
     fun install(ctx: Context) {
-        if (installing.compareAndSet(false, true)) {
-            Thread {
-                try {
-                    ensureScripts(ctx)
-                    RecipeRunner.writeJsonAtomic(
-                        RecipeRunner.stateJson(ctx),
-                        RecipeRunner.readJson(RecipeRunner.stateJson(ctx), JSONObject())
-                            .put("container", defaultState()
-                                .put("state", "installing")
-                                .put("installing", true)
-                                .put("detail", "正在初始化容器…")
-                                .put("updatedAt", System.currentTimeMillis()))
-                    )
-                    EgLog.event(ctx, "container.init", "start", "开始初始化 EGBox 容器", null)
-                    EgLog.diag(ctx, "container", "info", "init-container.sh 启动")
+        if (!installing.compareAndSet(false, true)) return
+        Thread {
+            try {
+                installInternal(ctx)
+            } finally {
+                finishInstalling(ctx)
+            }
+        }.apply {
+            isDaemon = true
+            name = "egbox-container-install"
+        }.start()
+    }
 
-                    val bin = RecipeRunner.binDir(ctx).absolutePath
-                    val res = ShellRunner.run(
-                        ctx,
-                        "bash ${ShellRunner.shQuote("$bin/init-container.sh")}",
-                        30 * 60_000L
-                    ) { line -> parseProgress(ctx, line) }
-
-                    if (res.rc == 0) {
-                        refreshStatus(ctx)
-                        EgLog.event(ctx, "container.init", "end", "容器初始化完成", null)
-                    } else {
-                        val detail = "初始化失败（rc=${res.rc}）：${tailLog(res.out)}"
-                        saveState(ctx, loadState(ctx).put("state", "error")
-                            .put("detail", detail)
-                            .put("logTail", tailLog(res.out))
-                            .put("updatedAt", System.currentTimeMillis()))
-                        EgLog.event(ctx, "container.init", "fail", detail, null)
-                    }
-                } catch (t: Throwable) {
-                    val detail = "初始化异常: ${t.message}"
-                    saveState(ctx, loadState(ctx).put("state", "error")
-                        .put("detail", detail).put("updatedAt", System.currentTimeMillis()))
-                    EgLog.event(ctx, "container.init", "fail", detail, null)
-                    EgLog.diag(ctx, "container", "error", t.stackTraceToString())
-                } finally {
-                    installing.set(false)
-                    val c = loadState(ctx).put("installing", false)
-                    saveState(ctx, c)
+    /** 重建：在同一个后台线程里严格先完成删除清理、再开始初始化，绝不并发交叉。 */
+    fun rebuild(ctx: Context) {
+        if (!installing.compareAndSet(false, true)) {
+            Egbox.toastEvent("容器正在初始化或重建中，请稍候")
+            return
+        }
+        Egbox.toastEvent("开始重建容器：清理旧环境后自动重新初始化")
+        Thread {
+            try {
+                deleteInternal(ctx)
+                installInternal(ctx)
+            } catch (t: Throwable) {
+                mutateState(ctx) {
+                    it.put("state", "error").put("detail", "重建异常: ${t.message ?: t.javaClass.simpleName}")
+                        .put("updatedAt", System.currentTimeMillis())
                 }
-            }.start()
+                EgLog.event(ctx, "container.init", "fail", "重建异常: ${t.message}", null)
+            } finally {
+                finishInstalling(ctx)
+            }
+        }.apply {
+            isDaemon = true
+            name = "egbox-container-rebuild"
+        }.start()
+    }
+
+    /** 删除容器（异步）：若当前正在初始化/重建则拒绝并发删除并明确提示。 */
+    fun delete(ctx: Context) {
+        if (!installing.compareAndSet(false, true)) {
+            Egbox.toastEvent("容器正在初始化或重建中，暂时不能删除")
+            return
+        }
+        Thread {
+            try {
+                deleteInternal(ctx)
+            } finally {
+                finishInstalling(ctx)
+            }
+        }.apply {
+            isDaemon = true
+            name = "egbox-container-delete"
+        }.start()
+    }
+
+    private fun finishInstalling(ctx: Context) {
+        installing.set(false)
+        runCatching {
+            mutateState(ctx) { it.put("installing", false).put("updatedAt", System.currentTimeMillis()) }
         }
     }
 
-    /** 重建：删除 rootfs 后重新初始化。 */
-    fun rebuild(ctx: Context) {
-        delete(ctx)
-        Thread {
-            Thread.sleep(800)
-            install(ctx)
-        }.start()
-    }
+    private fun installInternal(ctx: Context) {
+        try {
+            saveState(ctx, defaultState()
+                .put("state", "installing")
+                .put("installing", true)
+                .put("detail", "正在初始化容器…")
+                .put("updatedAt", System.currentTimeMillis()))
+            ensureScripts(ctx)
+            mutateState(ctx) { it.put("installing", true) }
+            EgLog.event(ctx, "container.init", "start", "开始初始化 EGBox 容器", null)
+            EgLog.diag(ctx, "container", "info", "init-container.sh 启动")
 
-    /** 删除容器：proot-distro remove + 清理 rootfs 目录，状态回 none。 */
-    fun delete(ctx: Context) {
-        Thread {
-            try {
-                ensureScripts(ctx)
-                EgLog.event(ctx, "container.delete", "start", "开始删除 Debian 容器", null)
-                val p1 = rootfsDir(ctx).parentFile?.absolutePath ?: ""
-                val p2 = altRootfsDir(ctx).absolutePath
-                // 内置 proot-distro shim 无 remove 子命令：rootfs 与 dlcache 之外的目录直接清理
-                ShellRunner.run(
-                    ctx,
-                    "rm -rf ${ShellRunner.shQuote(p1)} ${ShellRunner.shQuote(p2)}",
-                    10 * 60_000L
-                )
-                saveState(ctx, defaultState().put("updatedAt", System.currentTimeMillis()))
-                EgLog.event(ctx, "container.delete", "end", "容器已删除", null)
-            } catch (t: Throwable) {
-                EgLog.event(ctx, "container.delete", "fail", "删除失败: ${t.message}", null)
+            val bin = RecipeRunner.binDir(ctx).absolutePath
+            val res = ShellRunner.run(
+                ctx,
+                "bash ${ShellRunner.shQuote("$bin/init-container.sh")}",
+                30 * 60_000L
+            ) { line -> parseProgress(ctx, line) }
+
+            if (res.rc == 0) {
+                refreshStatus(ctx)
+                EgLog.event(ctx, "container.init", "end", "容器初始化完成", null)
+            } else {
+                val detail = "初始化失败（rc=${res.rc}）：${tailLog(res.out)}"
+                mutateState(ctx) {
+                    it.put("state", "error").put("detail", detail)
+                        .put("logTail", tailLog(res.out))
+                        .put("updatedAt", System.currentTimeMillis())
+                }
+                EgLog.event(ctx, "container.init", "fail", detail, null)
             }
-        }.start()
+        } catch (t: Throwable) {
+            val detail = "初始化异常: ${t.message}"
+            runCatching {
+                mutateState(ctx) {
+                    it.put("state", "error").put("detail", detail)
+                        .put("updatedAt", System.currentTimeMillis())
+                }
+            }
+            EgLog.event(ctx, "container.init", "fail", detail, null)
+            EgLog.diag(ctx, "container", "error", t.stackTraceToString())
+        }
     }
 
-    // ------------------------------------------------------------ 终端 / 执行
+    private fun deleteInternal(ctx: Context) {
+        try {
+            ensureScripts(ctx)
+            EgLog.event(ctx, "container.delete", "start", "开始删除 Debian 容器", null)
+            saveState(ctx, defaultState()
+                .put("state", "none")
+                .put("detail", "正在清理旧容器文件…")
+                .put("installing", true)
+                .put("updatedAt", System.currentTimeMillis()))
+            val p1 = rootfsDir(ctx).parentFile?.absolutePath ?: ""
+            val p2 = altRootfsDir(ctx).absolutePath
+            // 内置 proot-distro shim 无 remove 子命令：清理 installed-rootfs 与 containers rootfs
+            val res = ShellRunner.run(
+                ctx,
+                "rm -rf ${ShellRunner.shQuote(p1)} ${ShellRunner.shQuote(p2)}",
+                10 * 60_000L
+            )
+            saveState(ctx, defaultState().put("updatedAt", System.currentTimeMillis()))
+            if (res.rc == 0) {
+                EgLog.event(ctx, "container.delete", "end", "容器已删除", null)
+            } else {
+                EgLog.event(ctx, "container.delete", "fail", "删除返回非零 rc=${res.rc}", null)
+            }
+        } catch (t: Throwable) {
+            EgLog.event(ctx, "container.delete", "fail", "删除失败: ${t.message}", null)
+        }
+    }
 
-    /** 给终端 Activity 执行的进入命令串。 */
+    // ------------------------------------------------------------ 容器 / 执行
+
+    /** 进入容器的命令串（宿主 shell 执行）。 */
     fun enterCommand(ctx: Context): String {
         val bin = RecipeRunner.binDir(ctx).absolutePath
         return "bash ${ShellRunner.shQuote("$bin/enter-container.sh")}"
@@ -177,7 +257,6 @@ object ContainerManager {
     /** 解析 init-container.sh 的 `##EGBOX## {...}` 进度行。 */
     private fun parseProgress(ctx: Context, line: String) {
         val payload = structuredLine(line) ?: return
-        val step = payload.optString("step")
         val stateRaw = payload.optString("state")
         val detail = payload.optString("detail")
         val state = when (stateRaw) {
@@ -186,15 +265,14 @@ object ContainerManager {
             "start", "progress" -> "installing"
             else -> stateRaw
         }
-        val c = loadState(ctx)
-        c.put("state", state)
-        if (detail.isNotBlank()) c.put("detail", detail)
-        c.put("logTail", tailLog(line))
-        c.put("updatedAt", System.currentTimeMillis())
-        if (state == "ready") {
-            c.put("rootfs", true)
+        mutateState(ctx) { c ->
+            c.put("state", state)
+            c.put("installing", state == "installing")
+            if (detail.isNotBlank()) c.put("detail", detail)
+            c.put("logTail", tailLog(line))
+            c.put("updatedAt", System.currentTimeMillis())
+            if (state == "ready") c.put("rootfs", true)
         }
-        saveState(ctx, c)
     }
 
     /** 跑 container-status.sh 刷新 rootfs/qemu/node 标记。 */
@@ -208,20 +286,20 @@ object ContainerManager {
         val payload = res.out.lineSequence()
             .mapNotNull { structuredLine(it) }
             .firstOrNull()
-        val c = loadState(ctx)
-        if (payload != null) {
-            c.put("rootfs", payload.optBoolean("rootfs", false))
-            c.put("qemu", payload.optBoolean("qemu", false))
-            c.put("node", payload.optBoolean("node", false))
-            val detail = payload.optString("detail")
-            if (detail.isNotBlank()) c.put("detail", detail)
-            if (c.optBoolean("rootfs", false) && c.optString("state") != "error") {
-                c.put("state", "ready")
-                if (detail.isBlank()) c.put("detail", "proot · qemu · Node 24 · Python3 已验证就绪")
+        mutateState(ctx) { c ->
+            if (payload != null) {
+                c.put("rootfs", payload.optBoolean("rootfs", false))
+                c.put("qemu", payload.optBoolean("qemu", false))
+                c.put("node", payload.optBoolean("node", false))
+                val detail = payload.optString("detail")
+                if (detail.isNotBlank()) c.put("detail", detail)
+                if (c.optBoolean("rootfs", false) && c.optString("state") != "error") {
+                    c.put("state", "ready")
+                    if (detail.isBlank()) c.put("detail", "proot · qemu · Node 24 · Python3 已验证就绪")
+                }
             }
+            c.put("updatedAt", System.currentTimeMillis())
         }
-        c.put("updatedAt", System.currentTimeMillis())
-        saveState(ctx, c)
     }
 
     private fun structuredLine(line: String): JSONObject? = try {

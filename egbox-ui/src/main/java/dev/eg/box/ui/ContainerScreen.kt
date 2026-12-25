@@ -454,15 +454,6 @@ private fun ContainerActions(
             }
 
             progress.isReady -> {
-                Button(
-                    onClick = {
-                        val cmd = runCatching { Egbox.containerEnterCommand() }.getOrDefault("")
-                        launchTerminal(ctx, cmd)
-                    },
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text("进入容器终端")
-                }
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -507,7 +498,7 @@ private fun ContainerActions(
                     }
                 } else {
                     Text(
-                        text = "尚未初始化：点击上方「一键初始化容器」开始，完成后可在这里进入终端、重建或删除。",
+                        text = "尚未初始化：点击上方「一键初始化容器」开始，完成后可在这里管理运行时、重建或删除。",
                         style = MiuixTheme.textStyles.footnote1,
                         color = colors.onSurfaceVariantSummary,
                     )

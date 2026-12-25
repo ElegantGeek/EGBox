@@ -3,11 +3,11 @@
 # 用法：container-login.py <recipe.json>
 # login.type:
 #   qr        — 豆包 CLI 二维码登录（官方 doubao login --qr=png，前端会自动拉起 backend）
-#   terminal  — 输出在终端执行的登录命令（login.cmd）
-#   url       — 输出登录 URL（login.url）
+#   terminal  — 不直接执行登录，返回 ok=False, terminal=True, loginCmd=<cmd>（由上层应用内交互面板执行）
+#   url       — 不谎报登录成功，返回 ok=False, loginUrl=<url>（上层打开链接）
 # 结果 JSON：{"ok":bool,"pending":bool,"id","qrPath":"","message":"","error":"","logTail":""}
 # 每次登录尝试拥有独立 workDir 与世代号 _gen；一旦世代过期（用户点了重新获取），
-# 脚本会立刻终止自己的子进程并退出，绝不覆盖新一轮登录的结果。
+# 脚本会立刻终止自己的子进程（整进程组）并写出 cancelled:true 的结果，绝不覆盖新一轮登录的结果。
 import json
 import os
 import re
@@ -23,6 +23,18 @@ import eg_qemu_compat
 APPS_DIR = "/opt/egbox/apps"
 PRIVATE_TMP = "/mnt/egbox/tmp"
 CURRENT_DIR = "/mnt/egbox/tmp"
+
+PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+MIN_PNG_SIZE = 100
+# 脚本自己每轮拷出的二维码文件名（qrcode-<id>-r<n>.png），目录扫描兜底时不得捡回旧码
+SELF_QR_NAME_RE = re.compile(r"^qrcode-.*-r\d+\.png$")
+
+ANOMALY_KEYWORDS = (
+    "service_unavailable", "共享服务", "cannot open shared object file",
+    "error", "traceback", "panic", "failed",
+)
+
+MAX_EARLY_FAILS = 3
 
 
 def load_recipe(path):
@@ -49,32 +61,146 @@ def tail_text(path, limit=12000):
         return ""
 
 
+def redact(text):
+    """把 token / Authorization / Cookie / 长 hex 等敏感串替换成 <redacted>。"""
+    if not text:
+        return ""
+    out = text
+    out = re.sub(
+        r'(?i)(access_token|refresh_token|auth_token|token|authorization|cookie)\s*=\s*[^\s&;\'"]+',
+        lambda m: m.group(1) + "=<redacted>", out,
+    )
+    out = re.sub(r'(?i)Bearer\s+[A-Za-z0-9\-_=.~]+', 'Bearer <redacted>', out)
+    out = re.sub(r'\b[0-9a-fA-F]{16,}\b', '<redacted>', out)
+    return out
+
+
 def extract_error(text, rc=0, default=""):
     lines = [ln.strip() for ln in (text or "").splitlines() if ln.strip()]
     lines = [ln for ln in lines if not ln.startswith("QR_IMAGE=")]
-    keys = ("auth_unavailable", "login_required", "invalid_arguments", "error", "failed",
-            "失败", "错误", "无法", "超时", "未登录", "unavailable")
+    keys = ("auth_unavailable", "login_required", "invalid_arguments", "service_unavailable",
+            "shared object", "cannot", "error", "failed", "panic", "traceback",
+            "失败", "错误", "无法", "超时", "未登录", "unavailable", "异常", "崩溃")
     for ln in reversed(lines):
         low = ln.lower()
         if any(k.lower() in low for k in keys):
-            return ln[:220]
+            return redact(ln)[:220]
     if lines:
-        return lines[-1][:220]
+        return redact(lines[-1])[:220]
     return default or ("登录进程异常退出（rc=%s）" % rc)
 
 
-def find_qr_path(text):
+def _is_plain_png_file(p, check_magic=False):
+    try:
+        if not os.path.isfile(p) or os.path.islink(p):
+            return False
+        size = os.path.getsize(p)
+        if check_magic:
+            if size <= MIN_PNG_SIZE:
+                return False
+            with open(p, "rb") as f:
+                return f.read(8) == PNG_MAGIC
+        return size > 0
+    except OSError:
+        return False
+
+
+def _resolve_candidate(raw, dirs):
+    raw = (raw or "").strip().strip('"').strip("'")
+    if not raw:
+        return ""
+    if os.path.isabs(raw):
+        return raw if os.path.isfile(raw) else ""
+    for d in dirs:
+        if not d:
+            continue
+        cand = os.path.normpath(os.path.join(d, raw))
+        if os.path.isfile(cand):
+            return cand
+    return ""
+
+
+def _scan_qr_dirs(dirs, since):
+    """目录扫描兜底：仅当 since 不为 None（启用本轮时间约束的新调用）才执行。"""
+    found = []
+    for d in dirs:
+        if not d or not os.path.isdir(d):
+            continue
+        try:
+            entries = os.listdir(d)
+        except OSError:
+            continue
+        scan_dirs = [d]
+        for name in entries:
+            sub = os.path.join(d, name)
+            if os.path.isdir(sub) and not os.path.islink(sub):
+                scan_dirs.append(sub)
+        for scan_dir in scan_dirs:
+            try:
+                names = os.listdir(scan_dir)
+            except OSError:
+                continue
+            if len(names) > 200:
+                names = [n for n in names if n.lower().endswith(".png")]
+            for name in names:
+                if not name.lower().endswith(".png"):
+                    continue
+                if SELF_QR_NAME_RE.match(name):
+                    continue
+                p = os.path.join(scan_dir, name)
+                try:
+                    if not _is_plain_png_file(p, check_magic=True):
+                        continue
+                    st = os.stat(p)
+                    if since is not None and st.st_mtime < since - 2.0:
+                        continue
+                    found.append((st.st_mtime, p))
+                except OSError:
+                    continue
+    if not found:
+        return ""
+    found.sort(key=lambda x: x[0], reverse=True)
+    return found[0][1]
+
+
+def find_qr_path(text, cwd=None, work_dir=None, install_dir=None, since=None):
+    """
+    优先解析日志文本里的二维码路径；相对路径按 cwd(子进程 cwd=install_dir) → work_dir → install_dir 拼接。
+    日志解析无结果时，仅在 since 不为 None 时做一层目录扫描兜底；since 为 None 保持旧版单参数行为，不扫描。
+    """
+    dirs = [d for d in (cwd, work_dir, install_dir) if d]
+    hits = []
+    seen = set()
+
+    def add(p):
+        if p and p not in seen:
+            seen.add(p)
+            hits.append(p)
+
     for ln in (text or "").splitlines():
         ln = ln.strip()
         if ln.startswith("QR_IMAGE="):
             p = ln.split("=", 1)[1].strip().strip('"').strip("'")
-            if p and os.path.isfile(p):
-                return p
-    m = re.findall(r"(/[^\s'\"]+\.png)", text or "")
-    for p in reversed(m):
-        if os.path.isfile(p):
+            p = _resolve_candidate(p, dirs)
+            if p and _is_plain_png_file(p):
+                add(p)
+
+    for tok in re.findall(r"[^\s'\"]+\.png", text or ""):
+        tok = tok.strip().strip('"').strip("'")
+        p = _resolve_candidate(tok, dirs)
+        if p and _is_plain_png_file(p):
+            add(p)
+
+    for p in reversed(hits):
+        if _is_plain_png_file(p):
             return p
-    return ""
+
+    if since is None:
+        return ""
+    return _scan_qr_dirs(
+        [d for d in (work_dir, os.environ.get("TMPDIR") or "/tmp", install_dir) if d],
+        since,
+    )
 
 
 class Login:
@@ -86,17 +212,30 @@ class Login:
         self.work_dir = recipe.get("_workDir") or PRIVATE_TMP
         self.result_path = os.path.join(self.work_dir, "result.json")
         os.makedirs(self.work_dir, exist_ok=True)
+        self._missing_gen_streak = 0
+        self.proc = None
+        self.pgid = None
 
     def is_current(self):
         if self.gen is None:
             return True
+        path = os.path.join(CURRENT_DIR, "login-current-%s.txt" % self.id)
         try:
-            with open(os.path.join(CURRENT_DIR, "login-current-%s.txt" % self.id), encoding="utf-8") as f:
-                return f.read().strip() == str(self.gen)
+            with open(path, encoding="utf-8") as f:
+                value = f.read().strip()
+            if value != str(self.gen):
+                return False
+            self._missing_gen_streak = 0
+            return True
         except Exception:
+            # 文件瞬时缺失/不可读：连续 >=3 次才判死，排除外部写入 rename 竞态
+            self._missing_gen_streak += 1
+            if self._missing_gen_streak >= 3:
+                return False
+            time.sleep(0.3)
             return True
 
-    def write_result(self, ok, pending=False, message="", error="", qr_path="", log_tail=""):
+    def write_result(self, ok, pending=False, message="", error="", qr_path="", log_tail="", extra=None):
         out = {
             "ok": ok,
             "pending": pending,
@@ -106,6 +245,8 @@ class Login:
             "error": error,
             "logTail": log_tail,
         }
+        if extra:
+            out.update(extra)
         os.makedirs(os.path.dirname(self.result_path), exist_ok=True)
         tmp = self.result_path + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
@@ -117,17 +258,88 @@ class Login:
         return out
 
     def kill_child(self, proc):
-        if proc is None:
+        proc = proc if proc is not None else self.proc
+        pgid = self.pgid
+        if proc is None and pgid is None:
             return
         try:
-            if proc.poll() is None:
-                proc.terminate()
+            if pgid is None and proc is not None:
                 try:
-                    proc.wait(timeout=3)
-                except Exception:
-                    proc.kill()
+                    pgid = os.getpgid(proc.pid)
+                except OSError:
+                    pgid = None
+            if proc is not None and proc.poll() is None:
+                if pgid is not None:
+                    try:
+                        os.killpg(pgid, signal.SIGTERM)
+                    except OSError:
+                        proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        try:
+                            os.killpg(pgid, signal.SIGKILL)
+                        except OSError:
+                            proc.kill()
+                        try:
+                            proc.wait(timeout=3)
+                        except OSError:
+                            pass
+                else:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=3)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+            elif pgid is not None:
+                # 主进程已自行退出：按记录的进程组清理残留孙进程
+                try:
+                    os.killpg(pgid, signal.SIGTERM)
+                except OSError:
+                    pass
+                time.sleep(0.3)
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except OSError:
+                    pass
         except Exception:
             pass
+
+    def cancelled(self, proc=None, reason=""):
+        """统一取消收尾：杀整进程组 → 原子写 cancelled:true 的 result.json → 返回 cancelled dict。"""
+        self.kill_child(proc)
+        self.write_result(
+            False, pending=False, qr_path="",
+            message="登录已取消", error="",
+            log_tail=reason or "世代号已过期，登录流程取消",
+            extra={"cancelled": True},
+        )
+        return {"ok": False, "cancelled": True}
+
+    def cleanup_on_signal(self):
+        """信号路径兜底：杀整进程组；世代号已过期时补写取消结果。"""
+        try:
+            self.kill_child(self.proc)
+        except Exception:
+            pass
+        if self.gen is not None and not self.is_current():
+            try:
+                self.write_result(
+                    False, pending=False, qr_path="",
+                    message="登录已取消", error="",
+                    log_tail="进程收到终止信号，世代号已过期",
+                    extra={"cancelled": True},
+                )
+            except Exception:
+                pass
+
+    @staticmethod
+    def _anomaly_hint(text):
+        for ln in reversed([x.strip() for x in (text or "").splitlines() if x.strip()]):
+            low = ln.lower()
+            if any(k in low for k in ANOMALY_KEYWORDS):
+                return redact(ln)[:160]
+        return ""
 
     @staticmethod
     def is_expired_tail(text):
@@ -204,6 +416,8 @@ class Login:
         max_qr_rounds = 6
         qr_count = 0
         service_retries = 0
+        early_fail_count = 0
+        last_early_error = ""
         prev_qr_file = ""
         last_msg = "请用豆包 App 扫码并在手机上确认（约 60 秒有效）"
         proc = None
@@ -212,7 +426,7 @@ class Login:
         try:
             while True:
                 if not self.is_current():
-                    return {"ok": False, "cancelled": True}
+                    return self.cancelled(proc, reason="世代号已过期")
                 if time.time() > overall_deadline or qr_count >= max_qr_rounds:
                     err = "二维码多次过期未完成登录，请点击「重新获取」"
                     return self.write_result(False, error=err, log_tail="等待扫码超时")
@@ -237,17 +451,23 @@ class Login:
                         pass
 
                 # 非首轮重启前稍等，确保上一轮后台服务已完全退出并释放 socket / monitor 锁
-                if time.time() - overall_start > 0.5 and (qr_count > 0 or service_retries > 0):
+                if time.time() - overall_start > 0.5 and (qr_count > 0 or service_retries > 0 or early_fail_count > 0):
                     time.sleep(2.0)
                 if not self.is_current():
-                    return {"ok": False, "cancelled": True}
+                    return self.cancelled(proc, reason="世代号已过期")
 
                 log_fh = open(log_path, "w")
                 try:
                     proc = subprocess.Popen(
                         cmd, env=env, cwd=install_dir,
                         stdin=subprocess.DEVNULL, stdout=log_fh, stderr=subprocess.STDOUT,
+                        start_new_session=True,
                     )
+                    self.proc = proc
+                    try:
+                        self.pgid = os.getpgid(proc.pid)
+                    except OSError:
+                        self.pgid = None
                 except Exception as e:
                     log_fh.close()
                     log_fh = None
@@ -259,10 +479,10 @@ class Login:
                 transient_retry = False
                 while time.time() - started < 90:
                     if not self.is_current():
-                        self.kill_child(proc)
-                        return {"ok": False, "cancelled": True}
+                        return self.cancelled(proc, reason="世代号已过期")
                     text = tail_text(log_path, 40000)
-                    qr_src = find_qr_path(text)
+                    qr_src = find_qr_path(text, cwd=install_dir, work_dir=self.work_dir,
+                                          install_dir=install_dir, since=started)
                     if qr_src:
                         break
                     rc = proc.poll()
@@ -270,65 +490,110 @@ class Login:
                         log_fh.flush()
                         time.sleep(0.2)
                         text = tail_text(log_path, 40000)
-                        qr_src = find_qr_path(text)
+                        qr_src = find_qr_path(text, cwd=install_dir, work_dir=self.work_dir,
+                                              install_dir=install_dir, since=started)
                         if qr_src:
                             break
                         if rc == 0 and ("已登录" in text or "登录成功" in text or self.auth_confirmed(cmd_base, env, install_dir)):
                             log_fh.close()
                             log_fh = None
                             return self.write_result(True, pending=False, message="当前已登录，无需重复扫码")
-                        low = text.lower()
-                        transient = ("service_unavailable" in low or "共享服务" in text or "timeout" in low or "超时" in text)
-                        if transient and service_retries < 3:
-                            service_retries += 1
+                        summary = extract_error(text, rc)
+                        last_early_error = summary
+                        fatal_arg = any(k in (summary or "").lower() for k in
+                                         ("invalid_arguments", "unknown argument", "unrecognized", "usage:"))
+                        early_fail_count += 1
+                        if qr_count == 0 and early_fail_count < MAX_EARLY_FAILS and not fatal_arg:
+                            # 出码前提前崩溃：短 backoff 后重试，累计到上限立即终止
                             self.kill_child(proc)
                             log_fh.close()
                             log_fh = None
-                            time.sleep(2)
+                            service_retries += 1
+                            self.write_result(
+                                False, pending=False, qr_path="",
+                                message="登录服务启动异常，正在重试（%d/%d）：%s" %
+                                        (early_fail_count, MAX_EARLY_FAILS, summary),
+                                error="",
+                            )
+                            time.sleep(1.0)
                             transient_retry = True
                             break
                         log_fh.close()
                         log_fh = None
+                        if fatal_arg:
+                            return self.write_result(
+                                False, pending=False, qr_path="",
+                                message="登录启动参数错误：%s" % summary,
+                                error=summary[:500], log_tail=text[-1200:],
+                            )
                         return self.write_result(
-                            False, error=self.friendly_error(extract_error(text, rc), rc),
-                            log_tail=text[-1200:],
+                            False, pending=False, qr_path="",
+                            message="登录服务连续启动失败：%s" % summary,
+                            error=summary[:500], log_tail=text[-1200:],
                         )
                     now = time.time()
                     if now - last_progress >= 8:
                         last_progress = now
-                        self.write_result(
-                            False, pending=False, qr_path="",
-                            message="正在生成登录二维码…（已等待 %d 秒）" % int(now - started),
-                        )
+                        hint = self._anomaly_hint(text)
+                        if hint:
+                            self.write_result(
+                                False, pending=False, qr_path="",
+                                message="正在生成登录二维码…（已等待 %d 秒；底层提示：%s）" %
+                                        (int(now - started), hint),
+                            )
+                        else:
+                            self.write_result(
+                                False, pending=False, qr_path="",
+                                message="正在生成登录二维码…（已等待 %d 秒）" % int(now - started),
+                            )
                     time.sleep(1.0)
 
                 if transient_retry:
                     continue
 
-                # 正常启动后超时未出码且进程仍活着：杀掉并按瞬态错误自动重试
+                # 正常启动后超时未出码且进程仍活着：杀掉并按出码前失败 / 瞬态错误自动重试
                 if not qr_src and proc.poll() is None:
                     self.kill_child(proc)
                     log_fh.close()
                     log_fh = None
+                    if qr_count == 0:
+                        early_fail_count += 1
+                        if early_fail_count < MAX_EARLY_FAILS:
+                            service_retries += 1
+                            time.sleep(1.0)
+                            continue
+                        return self.write_result(
+                            False, pending=False, qr_path="",
+                            message="登录服务连续启动失败：%s" % last_early_error,
+                            error=last_early_error[:500], log_tail="二维码生成超时",
+                        )
                     if service_retries < 3:
                         service_retries += 1
                         continue
                     return self.write_result(False, error="二维码生成超时：网络或服务响应超时，请点击「重新获取」重试")
 
                 if not qr_src:
-                    # 上面瞬态重试已 continue；到这里兜底退出
+                    # 上面重试已 continue；到这里兜底退出
                     log_fh.close()
                     log_fh = None
                     return self.write_result(False, error="二维码生成超时，请点击「重新获取」重试")
 
                 # 拿到新二维码：用独立新文件名复制，确保 Compose 重新加载图片
                 tmp_qr = qr_dst + ".tmp"
-                shutil.copyfile(qr_src, tmp_qr)
-                os.replace(tmp_qr, qr_dst)
+                try:
+                    if os.path.realpath(qr_src) != os.path.realpath(qr_dst):
+                        shutil.copyfile(qr_src, tmp_qr)
+                        os.replace(tmp_qr, qr_dst)
+                except (shutil.SameFileError, OSError):
+                    if os.path.exists(tmp_qr):
+                        try:
+                            os.remove(tmp_qr)
+                        except OSError:
+                            pass
                 if prev_qr_file and prev_qr_file != qr_dst and os.path.exists(prev_qr_file):
                     try:
                         os.remove(prev_qr_file)
-                    except Exception:
+                    except OSError:
                         pass
                 prev_qr_file = qr_dst
                 qr_count += 1
@@ -346,8 +611,7 @@ class Login:
                 timed_out = False
                 while time.time() - qr_shown_at < 66:
                     if not self.is_current():
-                        self.kill_child(proc)
-                        return {"ok": False, "cancelled": True}
+                        return self.cancelled(proc, reason="世代号已过期")
                     if proc.poll() is not None:
                         break
                     time.sleep(0.5)
@@ -383,13 +647,14 @@ class Login:
                     continue
 
                 raw_err = extract_error(tail, rc, default="登录未完成，请点击「重新获取」")
+                friendly = self.friendly_error(raw_err, rc)
                 return self.write_result(
                     False, pending=False, qr_path="",
-                    error=self.friendly_error(raw_err, rc), log_tail=tail[-1200:],
+                    message=friendly, error=friendly, log_tail=tail[-1200:],
                 )
         finally:
             try:
-                if proc is not None and proc.poll() is None:
+                if proc is not None:
                     self.kill_child(proc)
             except Exception:
                 pass
@@ -400,12 +665,24 @@ class Login:
                 pass
 
     def terminal(self):
+        # 非二维码登录不能谎报 ok=True：由上层分流打开应用内交互面板执行 login.cmd。
         cmd = self.login.get("cmd") or ""
-        return self.write_result(True, pending=False, message="请在终端执行: %s" % cmd)
+        return self.write_result(
+            False, pending=False,
+            message="请使用应用内登录面板完成登录: %s" % cmd,
+            error="",
+            extra={"terminal": True, "loginCmd": cmd},
+        )
 
     def url(self):
+        # 同理：仅给出登录链接不代表登录已完成。
         url = self.login.get("url") or self.login.get("cmd") or ""
-        return self.write_result(True, pending=False, message=url)
+        return self.write_result(
+            False, pending=False,
+            message="请在浏览器打开链接完成登录: %s" % url if url else "请打开登录链接完成登录",
+            error="",
+            extra={"terminal": False, "loginUrl": url, "loginCmd": self.login.get("cmd") or ""},
+        )
 
 
 def _sig_exit(signum, frame):
@@ -419,11 +696,21 @@ def main(argv):
     except Exception:
         pass
     recipe = None
+    login = None
+    out = None
     try:
         recipe = load_recipe(argv[1])
         kind = (recipe.get("login") or {}).get("type", "terminal")
         handler = {"qr": Login.qr, "terminal": Login.terminal, "url": Login.url}.get(kind, Login.terminal)
-        out = handler(Login(recipe))
+        login = Login(recipe)
+        out = handler(login)
+    except SystemExit:
+        out = None
+        if login is not None:
+            try:
+                login.cleanup_on_signal()
+            except Exception:
+                pass
     except Exception as e:
         if recipe is not None:
             try:
@@ -433,6 +720,8 @@ def main(argv):
         else:
             print("登录流程异常: %s" % e, flush=True)
             out = {"ok": False}
+    if out is None:
+        out = {"ok": False, "cancelled": True}
     if out.get("cancelled"):
         return 0
     return 0 if out["ok"] else 1

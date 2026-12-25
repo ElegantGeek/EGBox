@@ -23,8 +23,13 @@ android {
 
 dependencies {
     implementation project(':egbox-core')
+    // 内嵌 PTY 交互面板：视图与模拟器（terminal-view 已 api 依赖 terminal-emulator，这里显式写两行更清晰）
+    implementation project(':terminal-view')
+    implementation project(':terminal-emulator')
     // EGUI SDK only: it brings Miuix (miuix-ui api + miuix-blur runtime) transitively.
     implementation("com.elegantgeek.egui:egui:0.6.1")
     // Miuix 原生可拖动悬浮导航栏（GlassNavigationBar）
     implementation("top.yukonga.miuix.kmp:miuix-glass:0.9.5-rc06")
+    // 根级 BackHandler 直接订阅 EGUI 牌堆与页面状态，保证牌堆弹层优先响应返回键
+    implementation("androidx.activity:activity-compose:1.13.1")
 }

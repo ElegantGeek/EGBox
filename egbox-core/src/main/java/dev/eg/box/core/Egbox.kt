@@ -52,6 +52,10 @@ object Egbox {
                 .enabledController(controller)
                 .build()
             Egk.init(app, config)
+            EgLog.open(app)
+            // 对账上次进程退出时遗留的安装/登录 busy 状态（后台执行，不阻塞主线程）
+            Thread { runCatching { AppInstaller.reconcileStartup(app.applicationContext) } }
+                .apply { isDaemon = true; start() }
             EgLog.event(app, "app.start", "start", "EGBox core init", null)
             inited = true
         } catch (t: Throwable) {
@@ -200,10 +204,11 @@ object Egbox {
 
     fun refreshCatalog(ctx: Context): String = AppInstaller.refresh(ctx)
 
-    // ------------------------------------------------------------ 终端
+    // ------------------------------------------------------------ 宿主 Shell 入口
 
     /**
-     * 打开终端；command 非空时经 TermuxService 执行一段 shell，失败则只打开终端 Activity，不崩。
+     * 打开宿主交互 Shell；command 非空时经 TermuxService 在新会话内执行 `-lc <command>`。
+     * TermuxService 的 session_action=0 内部已负责拉起 TermuxActivity，这里不再重复 startActivity。
      */
     fun openTerminal(ctx: Context, command: String = "") {
         val home = File(ctx.filesDir, "home").absolutePath
@@ -212,15 +217,16 @@ object Egbox {
                 val svc = Intent("eg.box.app.service_execute").apply {
                     setClassName(PKG, "com.termux.app.TermuxService")
                     setData(Uri.parse("eg.box.app.file://$PREFIX/bin/bash"))
-                    putStringArrayListExtra(
+                    putExtra(
                         "eg.box.app.execute.arguments",
-                        arrayListOf("-lc", command)
+                        arrayOf("-lc", command)
                     )
                     putExtra("eg.box.app.execute.cwd", home)
                     // TermuxService 以 getStringExtra 读取 session_action；0 = 新开会话并打开 Activity。
                     putExtra("eg.box.app.execute.session_action", "0")
                 }
                 ContextCompatStartForeground(ctx, svc)
+                return
             } catch (t: Throwable) {
                 android.util.Log.e("EGBox", "terminal service exec failed", t)
             }
@@ -235,6 +241,92 @@ object Egbox {
             android.util.Log.e("EGBox", "terminal activity open failed", t)
         }
     }
+
+    // ------------------------------------------------------------ 应用内 PTY 面板启动参数
+
+    /**
+     * 本地真 PTY 会话启动参数（供 TerminalSession 构造）。
+     *
+     * @param shellPath 宿主侧 shell 绝对路径
+     * @param cwd       子进程工作目录
+     * @param args      argv（`args[0]` 为 shell 名）
+     * @param env       `"KEY=VALUE"` 环境变量数组
+     */
+    data class PtyLaunchSpec(
+        val shellPath: String,
+        val cwd: String,
+        val args: Array<String>,
+        val env: Array<String>,
+    )
+
+    /** 容器是否已初始化就绪（UI 在未就绪时 Toast 提示而不弹空面板）。 */
+    fun isContainerReady(ctx: Context): Boolean = ContainerManager.isReady(ctx)
+
+    /**
+     * 构造本地真 PTY 中运行「容器内 innerCommand」的启动参数（供 TerminalSession 使用）。
+     * innerCommand 为容器内 shell 命令串（如 "codebuddy login"）。
+     */
+    fun buildContainerPtyLaunch(ctx: Context, innerCommand: String): PtyLaunchSpec {
+        val prefix = RecipeRunner.prefix(ctx).absolutePath
+        val egbox = RecipeRunner.egboxDir(ctx).absolutePath
+        val home = RecipeRunner.home(ctx).absolutePath
+        val bin = RecipeRunner.binDir(ctx).absolutePath
+        val bind = "--bind ${ShellRunner.shQuote("$egbox:/mnt/egbox")} --bind ${ShellRunner.shQuote("$home:/root")}"
+        val pd = ShellRunner.shQuote("$bin/proot-distro")
+        // bash -l 会经 /etc/profile 重置 PATH，显式补齐容器内 npm/opencode/本地 bin 目录确保命令可达。
+        val innerWithPath =
+            "export PATH=/usr/local/bin:/opt/egnode/bin:/opt/egbox-npm/bin:/root/.opencode/bin:/root/.local/bin:\$PATH; $innerCommand"
+        var outerCmd = "$pd login debian $bind -- bash -lc ${ShellRunner.shQuote(innerWithPath)}"
+        if (ShellRunner.rootMode(ctx)) {
+            // 与 ShellRunner.run 一致：先 export 环境变量再以 su -c 执行目标命令串。
+            val env = ShellRunner.buildEnvironmentMap(ctx)
+            val exports = env.entries.joinToString(" ") { (k, v) ->
+                "export ${k}=${ShellRunner.shQuote(v)}"
+            }
+            outerCmd = "su -c ${ShellRunner.shQuote("$exports; $outerCmd")}"
+        }
+        val shellPath = File(prefix, "bin/bash").absolutePath
+        val homeDir = File(ctx.filesDir, "home").apply { mkdirs() }
+        val cwd = if (homeDir.exists()) homeDir.absolutePath else ctx.filesDir.absolutePath
+        val env = ShellRunner.buildEnvironmentMap(ctx)
+            .entries.sortedBy { it.key }
+            .map { "${it.key}=${it.value}" }
+            .toTypedArray()
+        return PtyLaunchSpec(
+            shellPath = shellPath,
+            cwd = cwd,
+            args = arrayOf("bash", "-l", "-c", outerCmd),
+            env = env,
+        )
+    }
+
+    /** 应用在容器内登录时应执行的内部命令串（不含 proot-distro 包装）。 */
+    fun containerAppLoginInnerCommand(ctx: Context, id: String): String {
+        val recipe = RecipeRunner.findRecipe(ctx, id) ?: return ""
+        val login = recipe.optJSONObject("login") ?: JSONObject()
+        login.optString("cmd").trim().takeIf { it.isNotEmpty() }?.let { return it }
+        login.optString("url").trim().takeIf { it.isNotEmpty() }?.let { return it }
+        val bins = recipe.optJSONArray("bins") ?: JSONArray()
+        return if (bins.length() > 0) bins.optString(0) else ""
+    }
+
+    /** 应用在容器内运行（「运行」面板）时应执行的内部命令串（不含 proot-distro 包装）。 */
+    fun containerAppRunInnerCommand(ctx: Context, id: String): String {
+        val recipe = RecipeRunner.findRecipe(ctx, id) ?: return ""
+        val bins = recipe.optJSONArray("bins") ?: JSONArray()
+        val bins0 = if (bins.length() > 0) bins.optString(0) else ""
+        if (recipe.optString("type") == "custom") {
+            return recipe.optString("runCmd").ifBlank { bins0 }
+        }
+        val rec = RecipeRunner.readApps(ctx).optJSONObject("apps")?.optJSONObject(id)
+        rec?.optString("run")?.takeIf { it.isNotBlank() }?.let { return it }
+        recipe.optString("runCmd").takeIf { it.isNotBlank() }?.let { return it }
+        return bins0
+    }
+
+    /** 持久化写入该应用的 loggedIn 状态到 apps.json（加锁原子写），供 UI 卡片显示「已登录」。 */
+    fun markAppLoggedIn(ctx: Context, id: String, loggedIn: Boolean) =
+        AppInstaller.markLoggedIn(ctx, id, loggedIn)
 
     // ------------------------------------------------------------ 快照
 

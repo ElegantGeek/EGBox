@@ -113,18 +113,23 @@ class EgboxTools(private val ctx: Context) {
     @EgmTool(name = "stats", description = "日志规模：记录数、字节、分段数、丢弃数、时间范围。", readOnly = true)
     fun stats(): String = measure("stats") { EgLog.stats(ctx) }
 
-    @EgmTool(name = "export_logs", description = "把日志导出成 JSONL 到 exports，返回绝对路径与条数。", readOnly = false)
+    @EgmTool(name = "export_logs", description = "把日志导出成 JSONL 到 exports（可按 host 分子目录），返回绝对路径与条数。", readOnly = false)
     fun exportLogs(
-        @EgmToolParam(description = "文件名里的项目名，默认 egbox") host: String? = null
+        @EgmToolParam(description = "可选子目录名（按项目区分），默认 exports 根目录") host: String? = null
     ): Map<String, Any?> = measure("export_logs") {
-        val raw = EgLog.export(ctx, null)
+        val dir = if (host.isNullOrBlank()) null else {
+            val safe = host.replace(Regex("[^A-Za-z0-9._-]"), "_").trim('.').take(64)
+            if (safe.isEmpty()) null
+            else java.io.File(RecipeRunner.logsDir(ctx), "exports/$safe").apply { mkdirs() }.absolutePath
+        }
+        val raw = EgLog.export(ctx, dir)
         try {
             JSONObject(raw).let {
                 mapOf(
                     "ok" to it.optBoolean("ok", false),
                     "path" to it.optString("path", ""),
                     "count" to it.optInt("count", 0),
-                    "host" to (host ?: "egbox")
+                    "error" to it.optString("error", "")
                 )
             }
         } catch (_: Throwable) {
@@ -328,11 +333,25 @@ class EgboxTools(private val ctx: Context) {
         run("settings put ${ns ?: "global"} ${shq(key)} ${shq(value)} && echo ok")
     }
 
-    @EgmTool(name = "screencap", description = "截一张 PNG，返回 base64。", readOnly = true)
+    @EgmTool(name = "screencap", description = "截一张 PNG，返回 base64（需 root）。", readOnly = true)
     fun screencap(): Map<String, Any?> = measure("screencap") {
         requireShell()?.let { return@measure mapOf("ok" to false, "error" to it) }
-        val out = run("screencap -p /data/local/tmp/k.png && base64 /data/local/tmp/k.png | tr -d '\\n'")
-        mapOf("ok" to true, "mime" to "image/png", "base64" to out)
+        val tmpName = "/data/local/tmp/egbox_cap_${android.os.Process.myPid()}_${System.nanoTime()}.png"
+        val r = Gate.exec(ctx, "screencap -p $tmpName && base64 $tmpName | tr -d '\\n'; rc=\$?; rm -f $tmpName; exit \$rc")
+        val b64 = r.all().trim()
+        if (!r.ok() || b64.isEmpty()) {
+            return@measure mapOf("ok" to false, "error" to (b64.ifBlank { "screencap 失败 (exit ${r.code})" }))
+        }
+        // 校验确为有效 PNG 魔数，杜绝把混入的错误文本当图片返回给 AI
+        val isPng = runCatching {
+            val bytes = android.util.Base64.decode(b64, android.util.Base64.DEFAULT)
+            bytes.size > 8 && (bytes[0].toInt() and 0xFF) == 0x89 &&
+                bytes[1] == 'P'.code.toByte() && bytes[2] == 'N'.code.toByte() && bytes[3] == 'G'.code.toByte()
+        }.getOrDefault(false)
+        if (!isPng) {
+            return@measure mapOf("ok" to false, "error" to "screencap 输出不是有效 PNG")
+        }
+        mapOf("ok" to true, "mime" to "image/png", "base64" to b64)
     }
 
     // ============================================================ root 6
@@ -424,7 +443,8 @@ class EgboxTools(private val ctx: Context) {
         if (EgBodyA11y.connected()) null else "无障碍未开启：调 perm_open 传 a11y 拉起系统页，让用户开启。"
 
     private fun requireShell(): String? =
-        if (Gate.isRoot() || EgBodyA11y.connected()) null else "当前没有 shell 能力（需要 root 或无障碍）。"
+        if (Gate.isRoot()) null
+        else "当前没有 shell 执行权限（该工具需要 root；仅开启无障碍不会获得 shell 权限。免 root 请改用无障碍系列工具）。"
 
     private fun requireRoot(): String? =
         if (Gate.isRoot()) null else "没有 root，该工具不可用。"
@@ -660,8 +680,10 @@ class EgboxTools(private val ctx: Context) {
         EgLog.diag(ctx, "egbox", "debug", "shell exec", JSONObject().put("cmdLen", cmd.length))
         val r = Gate.exec(ctx, cmd)
         val out = r.all().trim()
-        if (out.isEmpty()) return if (r.ok()) "ok" else "exit ${r.code}"
-        return out
+        if (!r.ok()) {
+            return "[exit ${r.code}] ${out.ifBlank { "命令执行失败" }}"
+        }
+        return out.ifEmpty { "ok" }
     }
 
     private fun guideText(topic: String): String {
@@ -700,9 +722,9 @@ class EgboxTools(private val ctx: Context) {
                 .append("adb_close    关端口；port_fix 只固定端口不重启 adbd\n")
         }
         if (t == "wireless" || t == "all") {
-            sb.append("\n## 无线调试（免 root）\n")
-                .append("路径：开发者选项 → 无线调试 → 使用配对码配对设备。\n")
-                .append("配对握手在 App 内完成，配对后拿到 shell 级；重启后需要重新配对。\n")
+            sb.append("\n## 免 root 说明\n")
+                .append("当前未内置无线调试配对通道，shell/input/settings/screencap 命令工具均需 root。\n")
+                .append("免 root 请直接使用无障碍工具（ui_tree / tap / swipe / type_text / key / screenshot，topic=a11y 查看说明）。\n")
         }
         if (t == "mcp" || t == "all") {
             sb.append("\n## 日志（EGLC 内核）\n")

@@ -27,7 +27,7 @@ object ShellRunner {
     private fun egboxDir(ctx: Context): File = File(home(ctx), ".egbox")
 
     /** 读取 state.json 的 rootContainer 开关（读不到按 false）。 */
-    private fun rootMode(ctx: Context): Boolean = try {
+    fun rootMode(ctx: Context): Boolean = try {
         val f = File(egboxDir(ctx), "state.json")
         if (!f.exists()) false
         else org.json.JSONObject(f.readText()).optBoolean("rootContainer", false)
@@ -56,16 +56,29 @@ object ShellRunner {
     }
 
     /**
+     * 对外暴露环境变量快照（供 PTY 启动参数构造）：补充 TUI 配色变量，并确保临时目录存在。
+     * 返回独立副本，调用方修改不会影响内部默认环境。
+     */
+    fun buildEnvironmentMap(ctx: Context): Map<String, String> {
+        val env = buildEnv(ctx)
+        env["COLORTERM"] = "truecolor"
+        runCatching { File(env["TMPDIR"] ?: "").mkdirs() }
+        return HashMap(env)
+    }
+
+    /**
      * 同步执行命令。调用方必须在后台线程（异步方法内部丢 Thread）。
      *
      * @param cmd        完整命令串（在 bash -c 下执行）
      * @param timeoutMs  超时（默认 30 分钟，安装类操作）
-     * @param onLine     逐行输出回调（可空）
+     * @param onProcess  进程启动后回调（可空，用于外部取消/超时前登记句柄以便回收）
+     * @param onLine     逐行输出回调（可空，保持最后一个参数以兼容尾随 lambda 调用）
      */
     fun run(
         ctx: Context,
         cmd: String,
         timeoutMs: Long = 30 * 60_000L,
+        onProcess: ((Process) -> Unit)? = null,
         onLine: ((String) -> Unit)? = null
     ): Result {
         val prefix = prefix(ctx).absolutePath
@@ -87,6 +100,7 @@ object ShellRunner {
         env.forEach { (k, v) -> pb.environment()[k] = v }
 
         val proc = pb.start()
+        runCatching { onProcess?.invoke(proc) }
         val out = StringBuilder()
         val gobbler = Thread {
             try {
@@ -97,7 +111,7 @@ object ShellRunner {
                     val n = stream.read(buf)
                     if (n < 0) break
                     val chunk = String(buf, 0, n)
-                    out.append(chunk)
+                    synchronized(out) { out.append(chunk) }
                     for (ch in chunk) {
                         if (ch == '\n') {
                             val line = lineBuf.toString()
@@ -113,16 +127,26 @@ object ShellRunner {
                 EgLog.diag(ctx, "shell", "warn", "输出读取异常: ${t.message}")
             }
         }
+        gobbler.isDaemon = true
         gobbler.start()
 
         val finished = proc.waitFor(timeoutMs, TimeUnit.MILLISECONDS)
         if (!finished) {
-            proc.destroyForcibly()
-            gobbler.join(1000)
-            return Result(-1, out.toString().trimEnd())
+            // 先 SIGTERM：给 proot --kill-on-exit 触发钩子、apt/dpkg 释放锁的机会；1.5s 后再 SIGKILL 兜底。
+            runCatching { proc.destroy() }
+            val graceful = runCatching { proc.waitFor(1500, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (!graceful && proc.isAlive) {
+                runCatching { proc.destroyForcibly() }
+                runCatching { proc.waitFor(1000, TimeUnit.MILLISECONDS) }
+            }
+            gobbler.join(1500)
+            val tail = synchronized(out) { out.toString().trimEnd() }
+            EgLog.diag(ctx, "shell", "warn", "命令超时（${timeoutMs}ms）已终止: ${cmd.take(120)}")
+            return Result(-1, (tail + "\n[egbox] 执行超时或被取消（>${timeoutMs / 1000}s）").trim())
         }
         gobbler.join(2000)
-        return Result(proc.exitValue(), out.toString().trimEnd())
+        val tail = synchronized(out) { out.toString().trimEnd() }
+        return Result(proc.exitValue(), tail)
     }
 
     /**

@@ -1,17 +1,22 @@
 package dev.eg.box.ui
 
 import android.content.Context
+import android.widget.Toast
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.elegantgeek.egui.ext.EgCardRow
 import com.elegantgeek.egui.ext.LocalEgPopupDeck
 import dev.eg.box.core.Egbox
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Text
@@ -35,6 +40,7 @@ internal fun SettingsScreen(
     val deck = LocalEgPopupDeck.current
     val prefs = LocalEgUiPrefs.current
     val copier = rememberCopier(ctx)
+    val scope = rememberCoroutineScope()
 
     val version = snapshot?.optStr("version").orEmpty().ifBlank { "1.0.0-egbox" }
     val keepAlive = snapshot?.optJSONObject("keepAlive")
@@ -273,8 +279,20 @@ internal fun SettingsScreen(
                             cancelText = "取消",
                             confirmText = "导出",
                             onConfirm = {
-                                runCatching { Egbox.logExport(ctx) }
-                                onRefresh()
+                                scope.launch {
+                                    val raw = withContext(Dispatchers.IO) {
+                                        runCatching { Egbox.logExport(ctx) }
+                                            .getOrElse { JSONObject().put("ok", false).put("error", it.message ?: "异常").toString() }
+                                    }
+                                    val obj = runCatching { JSONObject(raw) }.getOrNull()
+                                    val msg = if (obj?.optBoolean("ok") == true) {
+                                        "日志已导出（${obj.optInt("count")} 条）：\n${obj.optString("path")}"
+                                    } else {
+                                        "导出失败：${obj?.optString("error")?.ifBlank { null } ?: raw}"
+                                    }
+                                    Toast.makeText(ctx, msg, Toast.LENGTH_LONG).show()
+                                    onRefresh()
+                                }
                             },
                         )
                     },
@@ -290,8 +308,17 @@ internal fun SettingsScreen(
                             cancelText = "取消",
                             confirmText = "清空",
                             onConfirm = {
-                                runCatching { Egbox.logClear(ctx) }
-                                onRefresh()
+                                scope.launch {
+                                    val ok = withContext(Dispatchers.IO) {
+                                        runCatching { Egbox.logClear(ctx) }.isSuccess
+                                    }
+                                    Toast.makeText(
+                                        ctx,
+                                        if (ok) "已清空全部日志" else "清空日志失败，请查看诊断日志",
+                                        Toast.LENGTH_SHORT,
+                                    ).show()
+                                    onRefresh()
+                                }
                             },
                         )
                     },

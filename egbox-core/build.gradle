@@ -45,3 +45,27 @@ dependencies {
     implementation 'dev.rikka.shizuku:api:13.1.5'
     implementation 'dev.rikka.shizuku:provider:13.1.5'
 }
+
+// 预编译 libegbox_log.so 随仓库提供；仅当缺失时才触发 Rust 交叉编译，失败给出明确指引。
+def ensureRustJniLib = tasks.register('ensureRustJniLib') {
+    def soFile = new File(projectDir, 'src/main/jniLibs/arm64-v8a/libegbox_log.so')
+    onlyIf { !soFile.exists() || soFile.length() == 0L }
+    doLast {
+        def script = new File(rootProject.projectDir, 'scripts/build-rust.sh')
+        logger.lifecycle("libegbox_log.so missing, running " + script.absolutePath)
+        def proc = new ProcessBuilder('bash', script.absolutePath)
+            .directory(rootProject.projectDir)
+            .inheritIO()
+            .start()
+        int rc = proc.waitFor()
+        if (rc != 0 || !soFile.exists()) {
+            throw new GradleException(
+                "libegbox_log.so is missing and Rust rebuild failed (exit " + rc + "). " +
+                "Restore egbox-core/src/main/jniLibs/arm64-v8a/libegbox_log.so or set EGLC_SDK_PATH / NDK_CLANG and run scripts/build-rust.sh.")
+        }
+    }
+}
+
+tasks.matching { it.name == 'preBuild' }.configureEach {
+    dependsOn(ensureRustJniLib)
+}

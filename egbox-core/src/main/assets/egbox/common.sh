@@ -100,17 +100,25 @@ eg_persist_failure() {
     printf '%s' "${summary:-$tag}"
 }
 
-# proot login 公共挂载参数
+# proot login 公共挂载参数（旧版兼容输出：空格分隔串，仅保留给潜在外部调用；
+# 内部脚本一律走 EG_LOGIN_ARGS 数组，避免路径含空格时被词拆分）
 eg_login_args() {
     printf -- '--bind %s:%s --bind %s:/root' "$EGBOX_DIR" "$EGBOX_MNT" "$HOME"
+}
+
+# 数组版挂载参数：`--bind` 与其绑定项为两个独立 argv 元素（proot-distro 按 argv 解析），
+# 绑定项整体作为一个参数，路径中的空格/特殊字符不会被拆开。
+EG_LOGIN_ARGS=()
+eg_init_login_args() {
+    EG_LOGIN_ARGS=(--bind "${EGBOX_DIR}:${EGBOX_MNT}" --bind "${HOME}:/root")
 }
 
 # 在容器内执行一段命令（宿主侧包装器调用）
 # 用法：eg_proot_exec "bash -c '...'"
 eg_proot_exec() {
     local cmd="$1"
-    # shellcheck disable=SC2086
-    exec "$(eg_proot_distro)" login "$DEBIAN_DISTRO" $(eg_login_args) -- bash -c "$cmd"
+    eg_init_login_args
+    exec "$(eg_proot_distro)" login "$DEBIAN_DISTRO" "${EG_LOGIN_ARGS[@]}" -- bash -c "$cmd"
 }
 
 # 取日志尾部（字符数截断），供 Kotlin 写入 state.json 的 logTail

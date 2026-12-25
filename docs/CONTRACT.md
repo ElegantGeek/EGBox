@@ -132,14 +132,14 @@ object Egbox {
     fun containerInstall(ctx: Context)
     fun containerRebuild(ctx: Context)
     fun containerDelete(ctx: Context)
-    fun containerEnterCommand(): String              // 给终端 Activity 执行的命令（proot-distro login debian）
+    fun containerEnterCommand(): String              // 给宿主 Shell Activity 执行的命令（proot-distro login debian）
     fun containerExec(ctx: Context, script: String): String   // 在容器内执行一段 sh（同步，后台线程调用）
     // 应用安装器（catalog 驱动）
     fun installApp(ctx: Context, id: String)         // 异步；进度写 apps.json
     fun updateApp(ctx: Context, id: String)
     fun uninstallApp(ctx: Context, id: String)
     fun loginApp(ctx: Context, id: String)
-    fun runAppCommand(ctx: Context, id: String): String       // 终端里运行的命令（如 dcli）
+    fun runAppCommand(ctx: Context, id: String): String       // 容器内运行的命令（如 dcli）
     fun addCustomApp(ctx: Context, name: String, installCmd: String, runCmd: String, loginCmd: String): String // 返回 id
     fun refreshCatalog(ctx: Context): String
     // UI 动作（toast/弹卡用）

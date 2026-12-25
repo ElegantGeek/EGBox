@@ -78,6 +78,7 @@ internal fun AppsScreen(
     var loginAppId by remember { mutableStateOf<String?>(null) }
     var loginAppName by remember { mutableStateOf("") }
     var loginBaseline by remember { mutableStateOf("") }
+    var ptySession by remember { mutableStateOf<PtySheetRequest?>(null) }
 
     EgPage(
         title = "应用",
@@ -149,22 +150,48 @@ internal fun AppsScreen(
 
         items(count = merged.size, key = { index -> merged[index].id.ifBlank { "app-$index" } }) { index ->
             val app = merged[index]
+            val handleLogin: () -> Unit = {
+                if (app.loginType == "qr") {
+                    loginAppId = app.id
+                    loginAppName = app.name
+                    loginBaseline = app.loginResult?.toString().orEmpty()
+                    runCatching { Egbox.loginApp(ctx, app.id) }
+                    onRefresh()
+                } else if (app.loginCmd.isNotBlank()) {
+                    val ready = runCatching { Egbox.isContainerReady(ctx) }.getOrDefault(false)
+                    if (!ready) {
+                        Toast.makeText(ctx, "容器尚未就绪，请先在「容器」页初始化", Toast.LENGTH_SHORT).show()
+                    } else {
+                        val inner = runCatching { Egbox.containerAppLoginInnerCommand(ctx, app.id) }
+                            .getOrDefault("")
+                            .ifBlank { app.loginCmd }
+                        ptySession = PtySheetRequest(app.id, app.name, inner, isLogin = true)
+                    }
+                } else {
+                    Toast.makeText(ctx, "${app.name} 无需登录", Toast.LENGTH_SHORT).show()
+                }
+            }
             EgCardGroup {
                 AppItemCard(
                     app = app,
                     ctx = ctx,
                     onRefresh = onRefresh,
-                    onLogin = {
-                        loginAppId = app.id
-                        loginAppName = app.name
-                        loginBaseline = app.loginResult?.toString().orEmpty()
-                        runCatching { Egbox.loginApp(ctx, app.id) }
-                        onRefresh()
+                    onLogin = handleLogin,
+                    onRun = {
+                        val ready = runCatching { Egbox.isContainerReady(ctx) }.getOrDefault(false)
+                        if (!ready) {
+                            Toast.makeText(ctx, "容器尚未就绪，请先在「容器」页初始化", Toast.LENGTH_SHORT).show()
+                        } else {
+                            val inner = runCatching { Egbox.containerAppRunInnerCommand(ctx, app.id) }
+                                .getOrDefault("")
+                                .ifBlank { app.id }
+                            ptySession = PtySheetRequest(app.id, app.name, inner, isLogin = false)
+                        }
                     },
                     onUninstall = {
                         deck?.push(
                             title = "卸载 ${app.name}？",
-                            subtitle = "将移除其包装器与已装记录，容器内残留文件需手动清理。",
+                            subtitle = "将卸载容器内的该应用及其命令包装器，并移除已装记录。",
                             rows = listOf(
                                 EgCardRow(
                                     title = app.name,
@@ -214,6 +241,18 @@ internal fun AppsScreen(
             },
         )
     }
+
+    val pty = ptySession
+    if (pty != null) {
+        InteractiveSessionSheet(
+            request = pty,
+            onDismiss = {
+                ptySession = null
+                onRefresh()
+            },
+            onLoginStateChanged = onRefresh,
+        )
+    }
 }
 
 private data class AppItem(
@@ -226,16 +265,30 @@ private data class AppItem(
     val version: String,
     val busy: Boolean,
     val status: String,
-    val login: String,
+    val error: String = "",
+    val loginType: String = "qr",
+    val loginCmd: String = "",
+    val loggedIn: Boolean = false,
     val loginResult: JSONObject?,
     val runResult: JSONObject? = null,
-)
+) {
+    /** qr 类型走扫码；terminal/url 类型需有非空命令才值得展示「登录」入口。 */
+    val hasLogin: Boolean get() = loginType == "qr" || loginCmd.isNotBlank()
+}
+
+private fun parseLoginSpec(json: JSONObject?): Pair<String, String> {
+    val l = json ?: return "qr" to ""
+    val t = l.optStr("type", "qr").ifBlank { "qr" }
+    val cmd = l.optStr("cmd").ifBlank { l.optStr("url") }
+    return t to cmd
+}
 
 private fun mergeApps(installed: JSONArray, catalog: JSONArray): List<AppItem> {
     val map = LinkedHashMap<String, AppItem>()
     for (i in 0 until catalog.length()) {
         catalog.optObj(i)?.let { c ->
             val id = c.optStr("id")
+            val (lt, lc) = parseLoginSpec(c.optJSONObject("login"))
             map[id] = AppItem(
                 id = id,
                 name = c.optStr("name"),
@@ -246,7 +299,10 @@ private fun mergeApps(installed: JSONArray, catalog: JSONArray): List<AppItem> {
                 version = "",
                 busy = false,
                 status = "",
-                login = c.optStr("login"),
+                error = "",
+                loginType = lt,
+                loginCmd = lc,
+                loggedIn = false,
                 loginResult = null,
             )
         }
@@ -255,6 +311,11 @@ private fun mergeApps(installed: JSONArray, catalog: JSONArray): List<AppItem> {
         installed.optObj(i)?.let { a ->
             val id = a.optStr("id")
             val base = map[id]
+            val (lt, lc) = if (a.has("login") && a.optJSONObject("login") != null) {
+                parseLoginSpec(a.optJSONObject("login"))
+            } else {
+                (base?.loginType ?: "qr") to (base?.loginCmd ?: "")
+            }
             map[id] = AppItem(
                 id = id,
                 name = a.optStr("name").ifBlank { base?.name.orEmpty() },
@@ -265,7 +326,10 @@ private fun mergeApps(installed: JSONArray, catalog: JSONArray): List<AppItem> {
                 version = a.optStr("version"),
                 busy = a.optBool("busy"),
                 status = a.optStr("status"),
-                login = a.optStr("login").ifBlank { base?.login.orEmpty() },
+                error = a.optStr("error"),
+                loginType = lt,
+                loginCmd = lc,
+                loggedIn = a.optBool("loggedIn"),
                 loginResult = a.optJSONObject("loginResult"),
                 runResult = a.optJSONObject("runResult"),
             )
@@ -281,6 +345,7 @@ private fun AppItemCard(
     ctx: Context,
     onRefresh: () -> Unit,
     onLogin: () -> Unit,
+    onRun: () -> Unit,
     onUninstall: () -> Unit,
 ) {
     val colors = MiuixTheme.colorScheme
@@ -307,7 +372,7 @@ private fun AppItemCard(
                     app.runResult?.optString("message") == "正在停止…" -> "停止中"
                     app.runResult?.optBool("running") == true -> "运行中"
                     app.runResult?.optBool("busy") == true -> "启动中"
-                    app.installed -> "已装"
+                    app.installed -> if (app.loggedIn) "已装 · 已登录" else "已装"
                     else -> "未装"
                 },
                 active = app.installed && !hasError,
@@ -341,7 +406,7 @@ private fun AppItemCard(
         ) {
             CircularProgressIndicator(progress = null, strokeWidth = 2.dp, size = 16.dp)
             Text(
-                text = "正在执行安装 / 更新，完成后自动刷新状态。",
+                text = "正在执行安装 / 更新 / 卸载，完成后自动刷新状态。",
                 style = MiuixTheme.textStyles.footnote1,
                 color = colors.onSurfaceVariantSummary,
             )
@@ -362,9 +427,11 @@ private fun AppItemCard(
                 tint = colors.onSurface,
             )
             Text(
-                text = "上次操作失败，可重新安装或查看运行日志。",
+                text = app.error.ifBlank { "上次操作失败，可重新安装或查看运行日志。" },
                 style = MiuixTheme.textStyles.footnote1,
                 color = colors.onSurfaceVariantSummary,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
             )
         }
     }
@@ -424,10 +491,7 @@ private fun AppItemCard(
                     enabled = !app.busy && !isRunActive && !stopRequested,
                     onClick = {
                         stopRequested = false
-                        Egbox.runApp(ctx, app.id) {
-                            onLogin()
-                        }
-                        onRefresh()
+                        onRun()
                     },
                     modifier = Modifier.weight(1f),
                 )
@@ -446,12 +510,14 @@ private fun AppItemCard(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                TextButton(
-                    text = "登录",
-                    enabled = !app.busy,
-                    onClick = onLogin,
-                    modifier = Modifier.weight(1f),
-                )
+                if (app.hasLogin) {
+                    TextButton(
+                        text = if (app.loggedIn) "重新登录" else "登录",
+                        enabled = !app.busy,
+                        onClick = onLogin,
+                        modifier = Modifier.weight(1f),
+                    )
+                }
                 TextButton(
                     text = "卸载",
                     enabled = !app.busy,
@@ -474,9 +540,9 @@ private fun AppItemCard(
                 ) {
                     Text("安装")
                 }
-                if (app.login.isNotBlank()) {
+                if (app.hasLogin) {
                     TextButton(
-                        text = "登录",
+                        text = if (app.loggedIn) "重新登录" else "登录",
                         enabled = false,
                         onClick = {},
                         modifier = Modifier.weight(1f),

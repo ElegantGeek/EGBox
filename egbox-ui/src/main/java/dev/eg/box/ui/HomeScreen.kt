@@ -216,7 +216,7 @@ internal fun HomeScreen(
                         progress.isNone -> "下载 Debian rootfs 并安装通用运行时"
                         progress.isInstalling -> "步骤清单 · 安装日志 · 实时百分比"
                         progress.hasError -> "查看失败步骤、失败原因与重试入口"
-                        else -> "分步状态 · 运行时 · 进入终端 / 重建 / 删除"
+                        else -> "分步状态 · 运行时 · 初始化 / 重建 / 删除"
                     },
                     onClick = onOpenContainer,
                 )
@@ -304,12 +304,7 @@ internal fun HomeScreen(
                                     },
                                 )
                             },
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(
-                            text = "打开终端",
-                            onClick = { launchTerminal(ctx) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(),
                         )
                     }
                 }

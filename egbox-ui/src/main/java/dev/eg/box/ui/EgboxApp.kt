@@ -4,13 +4,13 @@ import android.app.Activity
 import android.os.Build
 import android.view.View
 import android.view.WindowInsetsController
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
@@ -23,7 +23,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import com.elegantgeek.egui.ext.EgPopupDeckHost
-import com.elegantgeek.egui.ext.EgPopupDeckState
 import com.elegantgeek.egui.ext.EgPopupDeckStrings
 import com.elegantgeek.egui.ext.LocalEgPopupDeck
 import com.elegantgeek.egui.ext.rememberEgPopupDeckState
@@ -37,29 +36,6 @@ import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.theme.ThemeColorSpec
 import top.yukonga.miuix.kmp.theme.ThemeController
 import top.yukonga.miuix.kmp.theme.ThemePaletteStyle
-
-/**
- * 牌堆状态槽位：根 Composable 持有一次，app 层的 BackHandler 通过它把系统返回键
- * 交给 EGUI 牌堆（先收起展开、再关顶卡，无卡返回 false 交还系统）。
- */
-object EgboxDeckHolder {
-    @Volatile
-    var state: EgPopupDeckState? = null
-
-    /** 宿主附加的返回拦截（权限页 / 非首页 tab）：返回 true 表示已处理。 */
-    @Volatile
-    var interceptBack: (() -> Boolean)? = null
-
-    /** Type-erased helpers so the app module can handle the system back key without
-     *  needing EgPopupDeckState on its compile classpath. */
-    val canHandleBack: Boolean
-        get() = state?.canHandleBack == true || interceptBack?.invoke() == true
-
-    fun handleBack(): Boolean {
-        if (state?.canHandleBack == true) return state!!.handleBack()
-        return interceptBack?.invoke() == true
-    }
-}
 
 private val TABS = listOf(
     EgTab("首页", EgIcons.home),
@@ -95,35 +71,21 @@ fun EgboxApp() {
     val deck = rememberEgPopupDeckState()
     val prefs = remember(ctx) { EgUiPrefs(ctx) }
 
-    DisposableEffect(deck) {
-        EgboxDeckHolder.state = deck
-        onDispose { EgboxDeckHolder.state = null }
-    }
-
     var snapshot by remember { mutableStateOf<JSONObject?>(null) }
     var refreshTick by remember { mutableIntStateOf(0) }
     var tab by remember { mutableIntStateOf(TAB_HOME) }
     var showPermissions by remember { mutableStateOf(false) }
     val refresh: () -> Unit = { refreshTick++ }
 
-    // 返回键：牌堆优先；权限页 → 关闭权限页；其它 tab → 回首页；首页交还系统。
-    DisposableEffect(showPermissions, tab) {
-        EgboxDeckHolder.interceptBack = {
-            when {
-                showPermissions -> {
-                    showPermissions = false
-                    true
-                }
-
-                tab != TAB_HOME -> {
-                    tab = TAB_HOME
-                    true
-                }
-
-                else -> false
-            }
+    // 直接在组合作用域读取 deck.canHandleBack（底层为 SnapshotState 订阅）：
+    // 牌堆弹卡/收起状态变化即刻重组 BackHandler 的 enabled，避免返回键穿透弹层退出应用。
+    val backEnabled = deck.canHandleBack || showPermissions || tab != TAB_HOME
+    BackHandler(enabled = backEnabled) {
+        when {
+            deck.canHandleBack -> deck.handleBack()
+            showPermissions -> showPermissions = false
+            tab != TAB_HOME -> tab = TAB_HOME
         }
-        onDispose { EgboxDeckHolder.interceptBack = null }
     }
 
     LaunchedEffect(refreshTick) {

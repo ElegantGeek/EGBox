@@ -181,7 +181,7 @@ class RestBridge(
         .put("caps", JSONObject()
             .put("a11y", EgBodyA11y.connected())
             .put("root", Gate.isRoot())
-            .put("shell", Gate.isRoot() || EgBodyA11y.connected())
+            .put("shell", Gate.isRoot())
         )
 
     // ------------------------------------------------------------ 响应 / 工具

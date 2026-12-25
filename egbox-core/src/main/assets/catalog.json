@@ -18,7 +18,7 @@
         "artifact": "linux-x64",
         "resolve": "npm 小包 artifacts.json -> platforms.linux-x64 {url,sha256,root}"
       },
-      "notes": "x86_64 资产经 qemu-x86_64-static 运行；登录二维码落 /sdcard/Pictures/qrcode_login.png。包名已联网核实（npmmirror/latest 2.41.1）。",
+      "notes": "豆包官方命令行助手，扫码授权后可在应用内直接对话并调用工具。",
       "verified": true
     },
     {
@@ -33,22 +33,29 @@
       "login": {"type": "terminal", "cmd": "codebuddy login"},
       "env": {"NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com"},
       "source": {"registry": "https://registry.npmmirror.com"},
-      "notes": "npm 全局安装到 /opt/egbox-npm。包名与入口命令已联网核实（npmmirror/latest 2.191.3，bin: codebuddy/cbc）；登录子命令以实际首运行为准。",
+      "notes": "腾讯 WorkBuddy 编程助手，支持账号登录与多模型智能编码。",
       "verified": true
     },
     {
       "id": "coder",
       "name": "Coder CLI",
       "vendor": "TJCoder",
-      "type": "npm-global",
+      "type": "binary",
       "runtime": "native",
-      "pkg": "@tjcoder/cli",
+      "pkg": "",
       "bins": ["coder"],
+      "urlTemplate": "https://github.com/tjcoder-labs/cli/releases/download/{{tag}}/coder_{{tag}}_linux_{{arch}}.tar.gz",
+      "tag": "v0.9.336",
+      "version": "0.9.336",
+      "binPath": "coder",
       "versionCmd": "coder --version",
       "login": {"type": "terminal", "cmd": "coder login"},
-      "env": {"NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com"},
-      "source": {"registry": "https://registry.npmmirror.com"},
-      "notes": "包名已联网核实（npmmirror/latest 0.9.278，bin: coder；元数据声明 linux/arm64/android）。预编译二进制的 arm64 可用性与登录命令尚未在真机容器内实测，若启动失败可改用自定义命令配方。",
+      "env": {},
+      "source": {
+        "registry": "https://github.com/tjcoder-labs/cli/releases",
+        "note": "npm 包 @tjcoder/cli 的 postinstall（lib/fetch-binary.js）静默吞掉 GitHub release 下载异常，沙箱/受限网络下 native 二进制缺失；改由引擎直连 GitHub release tarball。资产为顶层单二进制 coder（静态链接 Go ELF），amd64/arm64 均 HEAD 200；版本号 0.9.336 与 npm latest 对齐。"
+      },
+      "notes": "轻量命令行编码助手，支持账号授权登录与模型对话协作。",
       "verified": "partial"
     },
     {
@@ -63,7 +70,7 @@
       "login": {"type": "terminal", "cmd": "claude"},
       "env": {"NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com"},
       "source": {"registry": "https://registry.npmmirror.com"},
-      "notes": "包名与入口已联网核实（npmmirror/latest 2.1.355，bin: claude）；首次运行在终端内交互登录。",
+      "notes": "Anthropic 官方 AI 编程助手，登录后即可在应用内使用。",
       "verified": true
     },
     {
@@ -78,7 +85,7 @@
       "login": {"type": "terminal", "cmd": "codex login"},
       "env": {"NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com"},
       "source": {"registry": "https://registry.npmmirror.com"},
-      "notes": "包名与入口已联网核实（npmmirror/latest 0.179.0，bin: codex）；npm 包按平台下发预编译二进制，arm64 可用性待真机实测。",
+      "notes": "OpenAI Codex 编程助手，支持账号登录与代码任务协作。",
       "verified": "partial"
     },
     {
@@ -89,14 +96,16 @@
       "runtime": "native",
       "pkg": "",
       "bins": ["opencode"],
+      "url": "https://opencode.ai/install",
+      "binDir": "/root/.opencode/bin",
+      "args": ["--no-modify-path"],
       "versionCmd": "opencode --version",
       "login": {"type": "terminal", "cmd": "opencode auth login"},
       "env": {"NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com"},
       "source": {
-        "url": "https://opencode.ai/install",
-        "note": "官方安装脚本自行解析 linux-arm64 资产；已核实 https://opencode.ai/install 307 跳转 raw.githubusercontent.com/anomalyco/opencode 安装脚本且 200 可达。npm 侧 @opencode/cli 2.6.6（bin opencode）与平台子包 @opencode/cli-linux-arm64 2.6.6 亦已核实；v1 线为 opencode-ai 1.19.6。"
+        "note": "官方安装脚本自行解析 linux-arm64 资产；已核实 https://opencode.ai/install 307 跳转 raw.githubusercontent.com/anomalyco/opencode 安装脚本且 200 可达。默认安装目录 /root/.opencode/bin。npm 侧 @opencode/cli 2.6.6（bin opencode）与平台子包 @opencode/cli-linux-arm64 2.6.6 亦已核实；v1 线为 opencode-ai 1.19.6。"
       },
-      "notes": "官方脚本安装；--no-modify-path 避免写 shell 配置。包名/脚本来源已部分核实，未在真机容器内跑通。",
+      "notes": "开源 AI 编程客户端，支持多家模型配置与交互式编码。",
       "verified": "partial"
     },
     {
@@ -111,7 +120,7 @@
       "login": {"type": "terminal", "cmd": "gemini"},
       "env": {"NPM_CONFIG_REGISTRY": "https://registry.npmmirror.com"},
       "source": {"registry": "https://registry.npmmirror.com"},
-      "notes": "包名与入口已联网核实（npmmirror/latest 0.74.1，bin: gemini）；首次运行在终端内交互登录。",
+      "notes": "Google Gemini 官方命令行助手，支持多模态问答与代码生成。",
       "verified": true
     },
     {
@@ -126,7 +135,7 @@
       "login": {"type": "terminal", "cmd": "aider"},
       "env": {},
       "source": {"registry": "https://pypi.org/pypi/aider-chat/json"},
-      "notes": "pipx 隔离安装；PyPI 包已核实（0.9.0 wheel），入口命令 aider 以 pipx 安装结果为准。",
+      "notes": "在仓库内结对编程的 AI 助手，支持自动提交与代码修改。",
       "verified": "partial"
     },
     {
@@ -141,7 +150,7 @@
       "login": {"type": "terminal", "cmd": ""},
       "env": {},
       "source": {"registry": "debian apt"},
-      "notes": "Debian apt 包示例；容器内 apt-get install -y ripgrep。",
+      "notes": "极速文本搜索工具，按正则与文件类型秒级检索代码。",
       "verified": true
     },
     {
@@ -152,11 +161,12 @@
       "runtime": "native",
       "pkg": "",
       "bins": ["bun"],
+      "url": "https://bun.sh/install",
       "versionCmd": "bun --version",
       "login": {"type": "terminal", "cmd": ""},
       "env": {"BUN_INSTALL": "/opt/egbox/bun"},
-      "source": {"url": "https://bun.sh/install"},
-      "notes": "官方安装脚本；BUN_INSTALL 指定到 /opt/egbox/bun。https://bun.sh/install 已核实 200 可达。",
+      "source": {},
+      "notes": "快速的 JavaScript 运行时与包管理工具。",
       "verified": "partial"
     },
     {
@@ -167,16 +177,15 @@
       "runtime": "native",
       "pkg": "",
       "bins": ["jq"],
+      "urlTemplate": "https://github.com/jqlang/jq/releases/download/jq-{{version}}/jq-linux-{{arch}}",
+      "version": "1.8.1",
       "versionCmd": "jq --version",
       "login": {"type": "terminal", "cmd": ""},
       "env": {},
       "source": {
-        "urlTemplate": "https://github.com/jqlang/jq/releases/download/jq-{{version}}/jq-linux-arm64",
-        "version": "1.8.1",
-        "sha256": "",
-        "note": "GitHub Releases 静态二进制示例；URL 已 HEAD 核实 302->200。未提供 sha256，安装时跳过完整性校验并告警。"
+        "note": "GitHub Releases 静态二进制；arch 由引擎按 platform.machine() 推导：x86_64→amd64（jq-linux-amd64）、arm64→arm64（jq-linux-arm64），两资产均 HEAD 200；jq-linux-x86_64/aarch64 404。无后缀单文件按单二进制拷贝处理。未提供 sha256，安装时跳过完整性校验并告警。"
       },
-      "notes": "直接下载 arm64 静态二进制到 /opt/egbox/apps/jq/1.8.1。",
+      "notes": "轻量灵活的 JSON 处理工具，支持查询、过滤与格式转换。",
       "verified": "partial"
     }
   ]

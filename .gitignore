@@ -44,3 +44,11 @@ Thumbs.db
 
 # Required qemu exec shim asset for x86_64 doubao CLI
 !egbox-core/src/main/assets/egbox/libegbox-qemu-exec.so
+
+# Prebuilt EGLC log bridge JNI library (shipped in repo so fresh clones build offline; rebuild fallback in build.gradle)
+!egbox-core/src/main/jniLibs/arm64-v8a/libegbox_log.so
+
+# Python / Cargo build artifacts (never track)
+__pycache__/
+*.py[cod]
+rust/egbox-log/target/

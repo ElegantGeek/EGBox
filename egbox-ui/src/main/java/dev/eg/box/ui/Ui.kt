@@ -124,7 +124,7 @@ internal fun levelTextColor(level: String): Color = when (level.lowercase()) {
 }
 
 // ---------------------------------------------------------------------------
-// 终端 / 权限跳转（唯一经 Egbox 门面）
+// Shell 入口 / 权限跳转（经 Egbox 门面）
 // ---------------------------------------------------------------------------
 
 internal fun launchTerminal(ctx: Context, command: String? = null) {
