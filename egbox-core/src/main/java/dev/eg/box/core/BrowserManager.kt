@@ -78,9 +78,17 @@ object BrowserManager {
                 try { refreshStatus(ctx) } catch (_: Throwable) { } finally { probing.set(false) }
             }
         }
+        val busyNow = busy
+        val m = mode
         val alive = proc?.isAlive == true
-        val effectiveMode = if (alive) mode else MODE_STOPPED
-        return buildSnapshot(installed, version, effectiveMode, busy, cdpReady && alive, lastError)
+        // 任务态（安装/卸载/启动/停止）期间不能按“宿主进程是否存活”改写成 stopped：
+        // 这些阶段本来就还没有常驻进程（proc == null），强行改写会让 UI 显示「已停止 + 全部按钮变灰」。
+        val effectiveMode = when {
+            busyNow || isTransitional(m) -> m
+            (m == MODE_HEADLESS || m == MODE_HEADED) && !alive -> MODE_STOPPED
+            else -> m
+        }
+        return buildSnapshot(installed, version, effectiveMode, busyNow, cdpReady && alive && !busyNow, lastError)
     }
 
     private fun buildSnapshot(
@@ -112,16 +120,20 @@ object BrowserManager {
             .mapNotNull { parseStatusLine(it) }
             .firstOrNull()
         synchronized(lock) {
-            installed = payload?.optBoolean("installed", false) ?: false
-            version = payload?.optString("version", "") ?: ""
-            cdpReady = payload?.optBoolean("cdpReady", false) ?: false
-            mode = when (payload?.optString("running", "none") ?: "none") {
-                "headless" -> MODE_HEADLESS
-                "headed" -> MODE_HEADED
-                else -> MODE_STOPPED
-            }
             lastProbeAt = System.currentTimeMillis()
-            persistState(ctx)
+            // 任务进行中（安装/卸载/启动/停止）禁止覆盖状态：并发探测会把状态改回 stopped 而 busy 仍为 true。
+            // 探测无结果（脚本失败 / 超时 / 容器未就绪）时也不覆盖，避免瞬时失败把已装状态抹成未安装。
+            if (!busy && !isTransitional(mode) && payload != null) {
+                installed = payload.optBoolean("installed", false)
+                version = payload.optString("version", "")
+                cdpReady = payload.optBoolean("cdpReady", false)
+                mode = when (payload.optString("running", "none")) {
+                    "headless" -> MODE_HEADLESS
+                    "headed" -> MODE_HEADED
+                    else -> MODE_STOPPED
+                }
+                persistState(ctx)
+            }
         }
         return status(ctx)
     }
@@ -133,21 +145,24 @@ object BrowserManager {
         executor.submit {
             synchronized(lock) { busy = true; mode = MODE_INSTALLING; lastError = "" }
             EgLog.event(ctx, "browser.install", "start", "开始安装 Chromium 浏览器", null)
+            var rc = -1
+            var detail = ""
             try {
                 RecipeRunner.ensureScripts(ctx)
                 val res = ShellRunner.run(ctx, "bash ${ShellRunner.shQuote(scriptFile(ctx).absolutePath)} install", 30 * 60_000L)
-                if (res.rc == 0) {
-                    refreshStatus(ctx)
-                    EgLog.event(ctx, "browser.install", "end", "Chromium 安装完成", null)
-                } else {
-                    failLocked(ctx, "Chromium 安装失败（rc=${res.rc}）：${tail(res.out, 300)}")
-                    EgLog.event(ctx, "browser.install", "fail", lastError, null)
-                }
+                rc = res.rc
+                detail = tail(res.out, 400)
             } catch (t: Throwable) {
-                failLocked(ctx, "Chromium 安装异常：${t.message ?: t.javaClass.simpleName}")
+                detail = "异常：${t.message ?: t.javaClass.simpleName}"
+            }
+            // 先落 busy=false，再做刷新 / 落错，保证 UI 不会卡在「正在安装…」且状态不被 busy 挡住。
+            synchronized(lock) { busy = false }
+            if (rc == 0) {
+                runCatching { refreshStatus(ctx) }
+                EgLog.event(ctx, "browser.install", "end", "Chromium 安装完成", null)
+            } else {
+                failLocked(ctx, "Chromium 安装失败（rc=$rc）：$detail")
                 EgLog.event(ctx, "browser.install", "fail", lastError, null)
-            } finally {
-                synchronized(lock) { busy = false }
             }
         }
     }
@@ -156,24 +171,28 @@ object BrowserManager {
     fun uninstall(ctx: Context) {
         executor.submit {
             synchronized(lock) { busy = true; mode = MODE_UNINSTALLING; lastError = "" }
+            var rc = -1
+            var detail = ""
             try {
                 stopInternalLocked(ctx)
                 val res = ShellRunner.run(ctx, "bash ${ShellRunner.shQuote(scriptFile(ctx).absolutePath)} uninstall", 10 * 60_000L)
-                if (res.rc == 0) {
-                    synchronized(lock) {
-                        installed = false; version = ""; mode = MODE_STOPPED; cdpReady = false
-                        persistState(ctx)
-                    }
-                    EgLog.event(ctx, "browser.uninstall", "end", "Chromium 已卸载", null)
-                } else {
-                    failLocked(ctx, "Chromium 卸载失败（rc=${res.rc}）：${tail(res.out, 300)}")
-                    EgLog.event(ctx, "browser.uninstall", "fail", lastError, null)
-                }
+                rc = res.rc
+                detail = tail(res.out, 400)
             } catch (t: Throwable) {
-                failLocked(ctx, "Chromium 卸载异常：${t.message ?: t.javaClass.simpleName}")
-                EgLog.event(ctx, "browser.uninstall", "fail", lastError, null)
-            } finally {
+                detail = "异常：${t.message ?: t.javaClass.simpleName}"
+            }
+            if (rc == 0) {
+                synchronized(lock) {
+                    installed = false; version = ""; mode = MODE_STOPPED; cdpReady = false
+                    lastError = ""
+                    persistState(ctx)
+                    busy = false
+                }
+                EgLog.event(ctx, "browser.uninstall", "end", "Chromium 已卸载", null)
+            } else {
                 synchronized(lock) { busy = false }
+                failLocked(ctx, "Chromium 卸载失败（rc=$rc）：$detail")
+                EgLog.event(ctx, "browser.uninstall", "fail", lastError, null)
             }
         }
     }
@@ -196,32 +215,55 @@ object BrowserManager {
     // ------------------------------------------------------------ 同步入口（供 MCP 工具直接调用）
 
     /** 阻塞启动无头模式；返回 `{ok:Boolean, mode?:String, error?:String}`。 */
-    fun startHeadlessSync(ctx: Context, timeoutSec: Int = 40): JSONObject =
+    fun startHeadlessSync(ctx: Context, timeoutSec: Int = 45): JSONObject =
         startSync(ctx, MODE_HEADLESS, "start-headless", timeoutSec, headed = false)
 
     /** 阻塞启动有头模式；等待 noVNC 端口与 CDP 同时就绪。 */
-    fun startHeadedSync(ctx: Context, timeoutSec: Int = 50): JSONObject =
+    fun startHeadedSync(ctx: Context, timeoutSec: Int = 75): JSONObject =
         startSync(ctx, MODE_HEADED, "start-headed", timeoutSec, headed = true)
 
     /** 阻塞停止浏览器，确保容器内 chromium / Xvfb / x11vnc / websockify 无残留。 */
     fun stopSync(ctx: Context): JSONObject {
-        synchronized(lock) { stopping = true; mode = MODE_STOPPING; lastError = "" }
+        synchronized(lock) {
+            if (busy) return JSONObject().put("ok", false).put("error", "浏览器正在处理中，请稍候")
+            busy = true; stopping = true; mode = MODE_STOPPING; lastError = ""
+        }
         try {
             stopInternalLocked(ctx)
-            ShellRunner.run(ctx, "bash ${ShellRunner.shQuote(scriptFile(ctx).absolutePath)} stop", 20_000L)
-        } catch (_: Throwable) { }
-        synchronized(lock) {
-            proc = null; mode = MODE_STOPPED; cdpReady = false; stopping = false
+            runCatching {
+                ShellRunner.run(ctx, "bash ${ShellRunner.shQuote(scriptFile(ctx).absolutePath)} stop", 20_000L)
+            }
+            synchronized(lock) {
+                proc = null; mode = MODE_STOPPED; cdpReady = false; stopping = false
+            }
+            EgLog.event(ctx, "browser.stop", "end", "浏览器已停止", null)
+            return JSONObject().put("ok", true).put("mode", MODE_STOPPED)
+        } catch (t: Throwable) {
+            val msg = "停止浏览器异常：${t.message ?: t.javaClass.simpleName}"
+            synchronized(lock) { proc = null; mode = MODE_STOPPED; cdpReady = false; stopping = false; lastError = msg }
+            EgLog.event(ctx, "browser.stop", "fail", msg, null)
+            return JSONObject().put("ok", false).put("error", msg)
+        } finally {
+            synchronized(lock) { busy = false; stopping = false }
         }
-        EgLog.event(ctx, "browser.stop", "end", "浏览器已停止", null)
-        return JSONObject().put("ok", true).put("mode", MODE_STOPPED)
+    }
+
+    /** 在容器内 Chromium 中打开指定链接（有头 / 无头均可，经 CDP）；供「在容器浏览器打开」使用。 */
+    fun openUrlSync(url: String, newTab: Boolean = true): JSONObject {
+        if (url.isBlank()) return JSONObject().put("ok", false).put("error", "链接为空")
+        return try {
+            CdpClient.openUrl(url, newTab).put("ok", true)
+        } catch (t: Throwable) {
+            JSONObject().put("ok", false)
+                .put("error", "在容器浏览器打开链接失败：${t.message ?: t.javaClass.simpleName}")
+        }
     }
 
     /** 无头已存活且 CDP 可通则直接复用；否则拉起无头；未安装返回错误。 */
     fun ensureHeadless(ctx: Context): JSONObject {
         if (!isInstalled()) {
             return JSONObject().put("ok", false)
-                .put("error", "Chromium 尚未安装：请先在容器页安装 Chromium，再调用浏览器工具。")
+                .put("error", "Chromium 尚未安装：请先在「应用」页安装 Chromium，再调用浏览器工具。")
         }
         if (mode == MODE_HEADLESS && proc?.isAlive == true && cdpReady) {
             return JSONObject().put("ok", true)
@@ -261,7 +303,7 @@ object BrowserManager {
             if (busy) return JSONObject().put("ok", false).put("error", "浏览器正在处理中，请稍候")
             if (!installed) {
                 return JSONObject().put("ok", false)
-                    .put("error", "Chromium 尚未安装：请先安装 Chromium，再启动浏览器。")
+                    .put("error", "Chromium 尚未安装：请先在「应用」页安装 Chromium，再启动浏览器。")
             }
             busy = true; lastError = ""; stopping = false; mode = MODE_STARTING
         }
@@ -270,6 +312,10 @@ object BrowserManager {
             stopInternalLocked(ctx)
             runCatching {
                 ShellRunner.run(ctx, "bash ${ShellRunner.shQuote(scriptFile(ctx).absolutePath)} stop", 20_000L)
+            }
+            // 新一次启动前清空宿主日志，避免上一次的日志尾巴污染本次失败原因（appendLog 是追加写）。
+            runCatching {
+                hostLogFile(ctx).apply { parentFile?.mkdirs() }.writeText("")
             }
             val cmd = "bash ${ShellRunner.shQuote(scriptFile(ctx).absolutePath)} $subCommand"
             val p = ShellRunner.startProcess(ctx, cmd)
@@ -286,27 +332,39 @@ object BrowserManager {
             }
 
             if (ready) {
-                synchronized(lock) { mode = targetMode; cdpReady = true }
+                synchronized(lock) { mode = targetMode; cdpReady = true; lastError = "" }
                 EgLog.event(ctx, "browser.start", "end", "浏览器已启动（$targetMode）", null)
                 return JSONObject().put("ok", true).put("mode", targetMode)
             }
 
-            val why = if (!p.isAlive) "进程已退出(rc=${exitCode(p)})" else "启动超时"
-            val tailText = hostLogTail(ctx)
+            // 进程刚退出时 drain 线程可能还没读完管道里最后几行原因，稍等再取日志尾巴。
+            if (!p.isAlive) runCatching { Thread.sleep(350) }
+            val tailText = hostLogTail(ctx, 900)
+            val why = if (!p.isAlive) {
+                "浏览器进程已退出(rc=${exitCode(p)})"
+            } else if (headed && !tcpConnect(NOVNC_PORT)) {
+                "启动超时（${timeoutSec}s 内 noVNC 端口 $NOVNC_PORT 未就绪）"
+            } else if (!cdpProbe()) {
+                "启动超时（${timeoutSec}s 内 CDP 端口 $CDP_PORT 未就绪）"
+            } else {
+                "启动超时（${timeoutSec}s）"
+            }
             destroyProc(p)
+            val msg = if (tailText.isBlank()) "$why（无更多输出）" else "$why：$tailText"
             synchronized(lock) {
                 proc = null; mode = MODE_STOPPED; cdpReady = false
-                lastError = "$why：$tailText"
+                lastError = msg
             }
-            EgLog.event(ctx, "browser.start", "fail", lastError, null)
-            return JSONObject().put("ok", false).put("error", lastError)
+            EgLog.event(ctx, "browser.start", "fail", msg, null)
+            return JSONObject().put("ok", false).put("error", msg)
         } catch (t: Throwable) {
+            val msg = "启动异常：${t.message ?: t.javaClass.simpleName}"
             synchronized(lock) {
                 mode = MODE_ERROR
-                lastError = "启动异常：${t.message ?: t.javaClass.simpleName}"
+                lastError = msg
             }
-            EgLog.event(ctx, "browser.start", "fail", lastError, null)
-            return JSONObject().put("ok", false).put("error", lastError)
+            EgLog.event(ctx, "browser.start", "fail", msg, null)
+            return JSONObject().put("ok", false).put("error", msg)
         } finally {
             synchronized(lock) { busy = false }
         }
@@ -335,7 +393,8 @@ object BrowserManager {
             synchronized(lock) {
                 if (proc === p && !stopping && (mode == MODE_HEADLESS || mode == MODE_HEADED)) {
                     mode = MODE_STOPPED; cdpReady = false; proc = null
-                    lastError = "浏览器进程已退出(rc=$exit)"
+                    val t = hostLogTail(ctx, 600)
+                    lastError = if (t.isBlank()) "浏览器进程已退出(rc=$exit)" else "浏览器进程已退出(rc=$exit)：$t"
                 }
             }
         }.apply { isDaemon = true; name = "egbox-browser-drain" }
@@ -371,12 +430,15 @@ object BrowserManager {
         if (f.exists() && f.length() > LOG_MAX_BYTES) f.writeText(chunk) else f.appendText(chunk)
     }
 
-    private fun hostLogTail(ctx: Context): String {
+    private fun hostLogTail(ctx: Context, max: Int = 600): String {
         val f = hostLogFile(ctx)
         return runCatching {
-            if (f.exists()) tail(f.readText(Charsets.UTF_8), 300) else ""
+            if (f.exists()) tail(f.readText(Charsets.UTF_8), max) else ""
         }.getOrDefault("")
     }
+
+    private fun isTransitional(m: String): Boolean =
+        m == MODE_INSTALLING || m == MODE_UNINSTALLING || m == MODE_STARTING || m == MODE_STOPPING
 
     private fun failLocked(ctx: Context, msg: String) {
         synchronized(lock) {

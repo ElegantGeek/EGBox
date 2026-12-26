@@ -160,6 +160,18 @@ object Egbox {
 
     fun browserStop(ctx: Context) = BrowserManager.stop(ctx)
 
+    /** 阻塞启动有头模式（供登录弹层等待结果）；返回 `{ok, mode?, error?}`。 */
+    fun browserStartHeadedSync(ctx: Context): JSONObject = BrowserManager.startHeadedSync(ctx)
+
+    /** 阻塞启动无头模式；返回 `{ok, mode?, error?}`。 */
+    fun browserStartHeadlessSync(ctx: Context): JSONObject = BrowserManager.startHeadlessSync(ctx)
+
+    /** 阻塞停止浏览器；返回 `{ok, error?}`。 */
+    fun browserStopSync(ctx: Context): JSONObject = BrowserManager.stopSync(ctx)
+
+    /** 在容器内 Chromium 中打开指定链接（CDP）；返回 `{ok, url?, title?, error?}`。 */
+    fun browserOpenUrl(url: String, newTab: Boolean = true): JSONObject = BrowserManager.openUrlSync(url, newTab)
+
     /** 给 AI 的连接提示词：端点、令牌、自查顺序、权限引导。 */
     fun aiPrompt(ctx: Context): String {
         val token = EgboxServer.getToken(ctx)

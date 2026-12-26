@@ -28,7 +28,6 @@ WINDOW="1280,800"
 CG_PKGS="chromium fonts-noto-cjk xvfb x11vnc novnc websockify"
 
 cg_log() { printf '[browser] %s\n' "$*"; }
-XSOCKET="/tmp/.X11-unix/X${DISPLAY_NUM#:}"
 
 # 端口连通性探测（bash /dev/tcp，无 nc/ss 依赖）。
 cg_port_open() {
@@ -51,36 +50,63 @@ cg_wait_port() {
     return 1
 }
 
-# 等待 X11 socket 出现（Xvfb 就绪判定）。
-cg_wait_xsocket() {
-    local secs="$1" i=0
-    while [ "$i" -lt "$secs" ]; do
-        [ -S "$XSOCKET" ] && return 0
-        sleep 1
-        i=$((i + 1))
+# 按命令行匹配 pid（优先 pgrep；procps 缺失时退回扫描 /proc，最小 rootfs 也能用）。
+cg_pids() {
+    local pat="$1" p pid cmd
+    if command -v pgrep >/dev/null 2>&1; then
+        pgrep -f "$pat" 2>/dev/null
+        return 0
+    fi
+    for p in /proc/[0-9]*; do
+        pid="${p#/proc/}"
+        [ "$pid" = "$$" ] && continue
+        cmd="$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null)" || continue
+        case "$cmd" in
+            *"$pat"*) printf '%s\n' "$pid" ;;
+        esac
     done
-    return 1
+}
+
+# 按命令行匹配向进程发信号。
+cg_kill_pat() {
+    local sig="$1" pat="$2" pid
+    for pid in $(cg_pids "$pat"); do
+        [ -n "$pid" ] && kill "-$sig" "$pid" 2>/dev/null || true
+    done
+}
+
+# 取日志末尾若干行并压成单行，拼进错误原因里给宿主 / UI 看。
+cg_log_tail() {
+    local f="$1" n="${2:-5}"
+    [ -f "$f" ] && tail -n "$n" "$f" 2>/dev/null | tr '\r\n' '  ' | tr -s ' ' | cut -c1-460 || true
 }
 
 # 清理容器内浏览器相关进程（按 profile 路径 / 显示号 / 命令特征精确匹配，不误杀其它 chromium）。
 cg_stop_internal() {
     cg_log "停止浏览器相关进程"
-    pkill -TERM -f "$CG_PROFILE_DIR" 2>/dev/null || true
-    pkill -TERM -f "Xvfb $DISPLAY_NUM" 2>/dev/null || true
-    pkill -TERM -f "x11vnc -display" 2>/dev/null || true
-    pkill -TERM -f "websockify --web=/usr/share/novnc" 2>/dev/null || true
+    local pf pid i
+    for pf in chromium.pid xvfb.pid x11vnc.pid websockify.pid; do
+        pid="$(cat "$CG_LOG_DIR/$pf" 2>/dev/null | tr -dc '0-9')"
+        [ -n "$pid" ] && kill -TERM "$pid" 2>/dev/null || true
+    done
+    cg_kill_pat TERM "$CG_PROFILE_DIR"
+    cg_kill_pat TERM "Xvfb :"
+    cg_kill_pat TERM "x11vnc -display"
+    cg_kill_pat TERM "websockify --web=/usr/share/novnc"
+    cg_kill_pat TERM "-m websockify"
 
-    local i=0
+    i=0
     while [ "$i" -lt 16 ]; do
-        if ! pgrep -f "$CG_PROFILE_DIR" >/dev/null 2>&1; then break; fi
+        [ -z "$(cg_pids "$CG_PROFILE_DIR")" ] && break
         sleep 0.5
         i=$((i + 1))
     done
-    pgrep -f "$CG_PROFILE_DIR" >/dev/null 2>&1 && pkill -KILL -f "$CG_PROFILE_DIR" 2>/dev/null || true
+    if [ -n "$(cg_pids "$CG_PROFILE_DIR")" ]; then cg_kill_pat KILL "$CG_PROFILE_DIR"; fi
 
     rm -f \
         "$CG_LOG_DIR/chromium.pid" "$CG_LOG_DIR/xvfb.pid" \
-        "$CG_LOG_DIR/x11vnc.pid" "$CG_LOG_DIR/websockify.pid" 2>/dev/null || true
+        "$CG_LOG_DIR/x11vnc.pid" "$CG_LOG_DIR/websockify.pid" \
+        "$CG_LOG_DIR/xvfb-display" 2>/dev/null || true
 }
 
 # 容器内 apt 源回退（与 container-bootstrap.sh 同策略：默认源 → 清华 → 阿里云 → 恢复原始源）。
@@ -143,6 +169,17 @@ cg_install() {
         cg_log "chromium 安装后仍不可用" >&2
         return 12
     fi
+    local c
+    for c in Xvfb x11vnc; do
+        if ! command -v "$c" >/dev/null 2>&1; then
+            cg_log "安装后仍缺少组件：$c" >&2
+            return 12
+        fi
+    done
+    if ! command -v websockify >/dev/null 2>&1 && ! command -v python3 >/dev/null 2>&1; then
+        cg_log "安装后仍缺少组件：websockify / python3" >&2
+        return 12
+    fi
 
     cat > "$CG_LOG_DIR/installed.json" <<JSON
 {"version":"$version","installedAt":"$(date -Is 2>/dev/null || date)","packages":"$CG_PKGS"}
@@ -169,8 +206,8 @@ cg_status() {
         version="$(chromium --version 2>/dev/null | head -1 || true)"
     fi
 
-    if pgrep -f "$CG_PROFILE_DIR" >/dev/null 2>&1; then
-        if pgrep -f "Xvfb $DISPLAY_NUM" >/dev/null 2>&1; then
+    if [ -n "$(cg_pids "$CG_PROFILE_DIR")" ]; then
+        if [ -n "$(cg_pids "Xvfb :")" ]; then
             running="headed"
         else
             running="headless"
@@ -189,6 +226,12 @@ cg_start_headless() {
     cg_stop_internal
     mkdir -p "$CG_PROFILE_DIR" "$CG_LOG_DIR"
     rm -f "$CG_PROFILE_DIR/SingletonLock" "$CG_PROFILE_DIR/SingletonSocket" "$CG_PROFILE_DIR/SingletonCookie"
+
+    if ! command -v chromium >/dev/null 2>&1; then
+        cg_log "无头启动失败：chromium 未安装（请到「应用 → Chromium 浏览器」重新安装）" >&2
+        return 12
+    fi
+    : > "$CG_LOG_DIR/chromium.log" 2>/dev/null || true
 
     # exec 常驻：外层 proot / Kotlin 进程存活期即浏览器存活期；输出追加到容器内日志。
     exec chromium \
@@ -209,63 +252,111 @@ cg_start_headless() {
 
 cg_start_headed() {
     export HOME=/root
+    export TMPDIR=/tmp
     cg_stop_internal
     mkdir -p "$CG_PROFILE_DIR" "$CG_LOG_DIR"
     rm -f "$CG_PROFILE_DIR/SingletonLock" "$CG_PROFILE_DIR/SingletonSocket" "$CG_PROFILE_DIR/SingletonCookie"
-    export DISPLAY="$DISPLAY_NUM"
 
-    # 1) Xvfb 虚拟显示
-    Xvfb "$DISPLAY_NUM" -screen 0 1280x800x24 -nolisten tcp \
-        >>"$CG_LOG_DIR/xvfb.log" 2>&1 &
-    local xvfb_pid=$!
-    echo "$xvfb_pid" > "$CG_LOG_DIR/xvfb.pid"
-    if ! cg_wait_xsocket 10; then
-        cg_log "Xvfb 启动超时（/tmp/.X11-unix/X99 未出现）" >&2
-        kill "$xvfb_pid" 2>/dev/null || true
-        return 13
+    # 0) 依赖检查：缺包时直接把原因写到 stderr（宿主 BrowserManager 会带进 lastError / UI）
+    local c
+    for c in Xvfb x11vnc chromium; do
+        if ! command -v "$c" >/dev/null 2>&1; then
+            cg_log "有头登录缺少组件：$c 未安装（请到「应用 → Chromium 浏览器」点「更新 Chromium」重新安装）" >&2
+            return 12
+        fi
+    done
+    local ws_bin="" ws_py=""
+    if command -v websockify >/dev/null 2>&1; then
+        ws_bin="$(command -v websockify)"
+    elif [ -x /usr/bin/websockify ]; then
+        ws_bin="/usr/bin/websockify"
+    elif command -v python3 >/dev/null 2>&1; then
+        ws_py=python3
+    else
+        cg_log "有头登录缺少组件：websockify / python3 均未安装（请重新执行「更新 Chromium」）" >&2
+        return 12
     fi
 
+    # X11 socket 目录：部分 rootfs 不自带，缺失或权限不对会导致 Xvfb 起不来
+    mkdir -p /tmp/.X11-unix 2>/dev/null || true
+    chmod 1777 /tmp/.X11-unix 2>/dev/null || true
+
+    # 1) Xvfb 虚拟显示：从 :99 向下挑一个可用显示号（先清掉残留的锁文件与旧 socket）
+    local xlog="$CG_LOG_DIR/xvfb.log" n disp="" xvfb_pid="" sock lock pid j ok d
+    : > "$xlog" 2>/dev/null || true
+    for n in 99 98 97; do
+        d=":$n"; sock="/tmp/.X11-unix/X$n"; lock="/tmp/.X$n-lock"
+        if [ -n "$(cg_pids "Xvfb $d ")" ]; then continue; fi
+        rm -f "$sock" "$lock" 2>/dev/null || true
+        Xvfb "$d" -screen 0 1280x800x24 -nolisten tcp -ac -noreset >>"$xlog" 2>&1 &
+        pid=$!
+        j=0; ok=0
+        while [ "$j" -lt 12 ]; do
+            if ! kill -0 "$pid" 2>/dev/null; then break; fi
+            if [ -S "$sock" ]; then ok=1; break; fi
+            sleep 0.5
+            j=$((j + 1))
+        done
+        if [ "$ok" -eq 1 ]; then disp="$d"; xvfb_pid="$pid"; break; fi
+        kill "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
+    if [ -z "$disp" ]; then
+        cg_log "Xvfb 启动失败（:99~:97 均未就绪，/tmp/.X11-unix 下无可用 socket）：$(cg_log_tail "$xlog" 5)" >&2
+        return 13
+    fi
+    echo "$xvfb_pid" > "$CG_LOG_DIR/xvfb.pid"
+    echo "$disp" > "$CG_LOG_DIR/xvfb-display"
+    export DISPLAY="$disp"
+
     # 2) x11vnc 绑定回环
-    x11vnc -display "$DISPLAY_NUM" -localhost -rfbport "$VNC_PORT" \
+    local vlog="$CG_LOG_DIR/x11vnc.log"
+    : > "$vlog" 2>/dev/null || true
+    x11vnc -display "$disp" -localhost -rfbport "$VNC_PORT" \
         -forever -shared -nopw -quiet \
-        >>"$CG_LOG_DIR/x11vnc.log" 2>&1 &
+        >>"$vlog" 2>&1 &
     local vnc_pid=$!
     echo "$vnc_pid" > "$CG_LOG_DIR/x11vnc.pid"
     if ! cg_wait_port "$VNC_PORT" 10; then
-        cg_log "x11vnc 启动超时（端口 $VNC_PORT 未监听）" >&2
+        cg_log "x11vnc 启动失败（端口 $VNC_PORT 未监听）：$(cg_log_tail "$vlog" 5)" >&2
         kill "$vnc_pid" "$xvfb_pid" 2>/dev/null || true
         return 14
     fi
 
     # 3) noVNC（websockify）；websockify 命令缺失时回退 python3 -m websockify
-    if command -v websockify >/dev/null 2>&1; then
-        websockify --web=/usr/share/novnc "127.0.0.1:${NOVNC_PORT}" "127.0.0.1:${VNC_PORT}" \
-            >>"$CG_LOG_DIR/websockify.log" 2>&1 &
+    local wlog="$CG_LOG_DIR/websockify.log"
+    : > "$wlog" 2>/dev/null || true
+    if [ -n "$ws_bin" ]; then
+        "$ws_bin" --web=/usr/share/novnc "127.0.0.1:${NOVNC_PORT}" "127.0.0.1:${VNC_PORT}" \
+            >>"$wlog" 2>&1 &
     else
-        python3 -m websockify --web=/usr/share/novnc "127.0.0.1:${NOVNC_PORT}" "127.0.0.1:${VNC_PORT}" \
-            >>"$CG_LOG_DIR/websockify.log" 2>&1 &
+        "$ws_py" -m websockify --web=/usr/share/novnc "127.0.0.1:${NOVNC_PORT}" "127.0.0.1:${VNC_PORT}" \
+            >>"$wlog" 2>&1 &
     fi
     local ws_pid=$!
     echo "$ws_pid" > "$CG_LOG_DIR/websockify.pid"
     if ! cg_wait_port "$NOVNC_PORT" 10; then
-        cg_log "noVNC 启动超时（端口 $NOVNC_PORT 未监听）" >&2
+        cg_log "noVNC 启动失败（端口 $NOVNC_PORT 未监听）：$(cg_log_tail "$wlog" 5)" >&2
         kill "$ws_pid" "$vnc_pid" "$xvfb_pid" 2>/dev/null || true
         return 15
     fi
 
     # 4) Chromium（同 profile，CDP 一并开启）
+    local clog="$CG_LOG_DIR/chromium.log"
+    : > "$clog" 2>/dev/null || true
     chromium \
         --no-sandbox \
         --disable-dev-shm-usage \
         --disable-gpu \
         --no-first-run \
         --no-default-browser-check \
+        --ozone-platform=x11 \
         --user-data-dir="$CG_PROFILE_DIR" \
         --remote-debugging-address=127.0.0.1 \
         --remote-debugging-port="$CDP_PORT" \
         --window-size="$WINDOW" \
         about:blank \
-        >>"$CG_LOG_DIR/chromium.log" 2>&1 &
+        >>"$clog" 2>&1 &
     local chrome_pid=$!
     echo "$chrome_pid" > "$CG_LOG_DIR/chromium.pid"
 
@@ -280,7 +371,24 @@ cg_start_headed() {
     }
     trap cleanup EXIT TERM INT
 
-    cg_log "有头浏览器已启动（Chromium PID $chrome_pid，noVNC 端口 $NOVNC_PORT）"
+    # 等 CDP 端口就绪；Chromium 提前退出或超时都要把日志原因写给宿主（不要让 UI 空转到超时）
+    local cd=0 k=0
+    while [ "$k" -lt 40 ]; do
+        if ! kill -0 "$chrome_pid" 2>/dev/null; then break; fi
+        if cg_port_open "$CDP_PORT"; then cd=1; break; fi
+        sleep 0.5
+        k=$((k + 1))
+    done
+    if [ "$cd" -ne 1 ]; then
+        if kill -0 "$chrome_pid" 2>/dev/null; then
+            cg_log "Chromium 启动超时（CDP 端口 $CDP_PORT 未监听）：$(cg_log_tail "$clog" 6)" >&2
+        else
+            cg_log "Chromium 启动后立即退出：$(cg_log_tail "$clog" 6)" >&2
+        fi
+        cleanup
+    fi
+
+    cg_log "有头浏览器已启动（显示 $disp，Chromium PID $chrome_pid，noVNC 端口 $NOVNC_PORT）"
     wait "$chrome_pid"
     cleanup
 }

@@ -79,6 +79,15 @@ internal fun AppsScreen(
     var loginAppName by remember { mutableStateOf("") }
     var loginBaseline by remember { mutableStateOf("") }
     var ptySession by remember { mutableStateOf<PtySheetRequest?>(null) }
+    var showBrowser by remember { mutableStateOf(false) }
+    var browserOpenUrl by remember { mutableStateOf<String?>(null) }
+    val browser = snapshot?.optJSONObject("browser")
+    val containerReady = Egbox.isContainerReady(ctx)
+
+    // 进入应用页刷新一次容器内浏览器真实状态；任务进行中（busy）时核心会忽略覆盖，不会打断安装/启动。
+    LaunchedEffect(Unit) {
+        withContext(Dispatchers.IO) { runCatching { Egbox.browserRefresh(ctx) } }
+    }
 
     EgPage(
         title = "应用",
@@ -122,6 +131,23 @@ internal fun AppsScreen(
                         },
                     )
                 }
+            }
+        }
+
+        item { EgGroupTitle("Chromium 浏览器") }
+        item {
+            EgCardGroup {
+                BrowserCard(
+                    browser = browser,
+                    containerReady = containerReady,
+                    ctx = ctx,
+                    deck = deck,
+                    onOpenSheet = {
+                        browserOpenUrl = null
+                        showBrowser = true
+                    },
+                    onRefresh = onRefresh,
+                )
             }
         }
 
@@ -251,6 +277,25 @@ internal fun AppsScreen(
                 onRefresh()
             },
             onLoginStateChanged = onRefresh,
+            // 授权链接改用容器内 Chromium（有头 noVNC）打开：PTY 面板保持挂载、会话不销毁，
+            // 关闭浏览器弹层后回到原登录面板继续交互。
+            onOpenInContainerBrowser = { url ->
+                browserOpenUrl = url
+                showBrowser = true
+            },
+        )
+    }
+
+    if (showBrowser) {
+        BrowserSheet(
+            ctx = ctx,
+            openUrl = browserOpenUrl,
+            onDismiss = {
+                showBrowser = false
+                browserOpenUrl = null
+                onRefresh()
+            },
+            onRefresh = onRefresh,
         )
     }
 }
@@ -886,6 +931,168 @@ private fun LoginQrDialog(
                     )
                 }
             }
+        }
+    }
+}
+
+/**
+ * 容器内 Chromium 浏览器卡片（从容器页迁到「应用」页）。
+ *
+ * 状态只认核心快照里的 `browser`：任务态（installing/uninstalling/starting/stopping）期间
+ * core 返回的就是过渡态 + busy=true，按钮统一禁用并显示「正在…」，不会再出现
+ * 「已停止 + 按钮全灰」的矛盾状态。
+ */
+@Composable
+private fun BrowserCard(
+    browser: JSONObject?,
+    containerReady: Boolean,
+    ctx: Context,
+    deck: com.elegantgeek.egui.ext.EgPopupDeckState?,
+    onOpenSheet: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val installed = browser?.optBool("installed") == true
+    val version = browser?.optStr("version").orEmpty()
+    val mode = browser?.optStr("mode").orEmpty().ifBlank { "stopped" }
+    val busy = browser?.optBool("busy") == true ||
+        mode in listOf("installing", "uninstalling", "starting", "stopping")
+    val lastError = browser?.optStr("lastError").orEmpty()
+    val cdpReady = browser?.optBool("cdpReady") == true
+    val running = mode == "headless" || mode == "headed"
+
+    val stateLabel = when (mode) {
+        "headless" -> if (cdpReady) "无头运行中" else "无头启动中…"
+        "headed" -> "有头登录中"
+        "installing" -> "正在安装…"
+        "uninstalling" -> "正在卸载…"
+        "starting" -> "正在启动…"
+        "stopping" -> "正在停止…"
+        "error" -> "异常"
+        else -> "已停止"
+    }
+    val stateColor = if (running) colors.primary else colors.onSurfaceVariantSummary
+
+    fun confirmUninstall() {
+        deck?.push(
+            title = "卸载 Chromium？",
+            subtitle = "将移除容器内 Chromium 与相关组件，当前登录状态会一并清除。",
+            rows = listOf(EgCardRow(title = "Chromium", subtitle = "卸载后可重新安装")),
+            cancelText = "取消",
+            confirmText = "卸载",
+            onConfirm = {
+                runCatching { Egbox.browserUninstall(ctx) }
+                onRefresh()
+            },
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PrefValue(
+            title = "安装状态",
+            value = if (!containerReady) "容器未就绪" else if (installed) {
+                "已安装" + (if (version.isNotBlank()) " · $version" else "")
+            } else "未安装",
+        )
+        PrefValue(title = "运行状态", value = stateLabel, valueColor = stateColor)
+        Text(
+            text = "无头模式供 AI Agent 通过 CDP 控制；有头模式打开可视化登录画面（noVNC），两者共用同一份用户数据（登录状态会保留）。",
+            style = MiuixTheme.textStyles.body2,
+            color = colors.onSurfaceVariantSummary,
+        )
+
+        if (!containerReady) {
+            Text(
+                text = "容器尚未初始化，请先在「容器」页完成初始化后再安装浏览器。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantSummary,
+            )
+        } else if (!installed) {
+            Button(
+                onClick = {
+                    runCatching { Egbox.browserInstall(ctx) }
+                    onRefresh()
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text(if (mode == "installing") "正在安装…" else "安装 Chromium")
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        runCatching { Egbox.browserStartHeadless(ctx) }
+                        onRefresh()
+                    },
+                    enabled = !busy && mode != "headless",
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (mode == "headless") "无头运行中" else "启动无头")
+                }
+                Button(
+                    onClick = {
+                        // 启动由登录弹层同步执行并把真实失败原因显示在弹层里，这里只打开弹层。
+                        onOpenSheet()
+                    },
+                    enabled = !busy && mode != "headed",
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("有头登录")
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    text = "停止",
+                    onClick = {
+                        runCatching { Egbox.browserStop(ctx) }
+                        onRefresh()
+                    },
+                    enabled = !busy && running,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = "卸载",
+                    onClick = { confirmUninstall() },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    text = "更新 Chromium",
+                    onClick = {
+                        runCatching { Egbox.browserInstall(ctx) }
+                        onRefresh()
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (lastError.isNotBlank()) {
+            Text(
+                text = lastError,
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantActions,
+                maxLines = 4,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -737,7 +737,7 @@ class EgboxTools(private val ctx: Context) {
                 .append("Authorization: Bearer <令牌> · Content-Type: application/json\n")
                 .append("首次按 tools/list → guide → body_state → ui_tree 走一遍。\n")
             sb.append("\n## 浏览器与容器 CLI（免 root）\n")
-                .append("browser_status / browser_mode / browser_open / browser_snapshot / browser_click / browser_fill / browser_press / browser_scroll / browser_wait / browser_eval / browser_tabs / browser_screenshot：控制 EGBox 容器内的 Chromium（需先在应用「容器」页安装并启动；有头登录由用户在 EGBox 弹层完成）。\n")
+                .append("browser_status / browser_mode / browser_open / browser_snapshot / browser_click / browser_fill / browser_press / browser_scroll / browser_wait / browser_eval / browser_tabs / browser_screenshot：控制 EGBox 容器内的 Chromium（需先在 EGBox 的「应用 → Chromium 浏览器」中安装并启动；有头登录由用户在 EGBox 弹层完成）。\n")
                 .append("cli_list / cli_run / container_exec：在 Debian 容器内免 root 调用内置 CLI 或执行任意 shell 命令。\n")
         }
         return sb.toString()

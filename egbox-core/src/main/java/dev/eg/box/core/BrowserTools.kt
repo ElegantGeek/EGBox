@@ -67,7 +67,7 @@ class EgboxBrowserTools(private val ctx: Context) {
                 val r = BrowserManager.startHeadedSync(ctx)
                 r.put(
                     "note",
-                    "有头模式已启动，请用户在 EGBox 的「容器 → Chromium 浏览器」中点击有头登录弹层完成登录，完成后调用 browser_mode(headless) 切回无头模式（同一份登录数据会保留）。"
+                    "有头模式已启动，请用户在 EGBox 的「应用 → Chromium 浏览器」中点击有头登录弹层完成登录，完成后调用 browser_mode(headless) 切回无头模式（同一份登录数据会保留）。"
                 )
                 r
             }
@@ -289,7 +289,7 @@ class EgboxBrowserTools(private val ctx: Context) {
         val st = try { BrowserManager.status(ctx) } catch (_: Throwable) { JSONObject() }
         if (!st.optBoolean("installed", false)) {
             return JSONObject().put("ok", false)
-                .put("error", "Chromium 尚未安装：请先在 EGBox 的容器页安装 Chromium，再调用浏览器工具。")
+                .put("error", "Chromium 尚未安装：请先在 EGBox 的「应用 → Chromium 浏览器」中安装 Chromium，再调用浏览器工具。")
         }
         if (st.optString("mode", BrowserManager.MODE_STOPPED) == BrowserManager.MODE_STOPPED) {
             val r = try { BrowserManager.ensureHeadless(ctx) } catch (t: Throwable) {
@@ -297,7 +297,7 @@ class EgboxBrowserTools(private val ctx: Context) {
             }
             if (!r.optBoolean("ok")) {
                 return JSONObject().put("ok", false)
-                    .put("error", r.optString("error", "浏览器未能启动，请先在 EGBox 容器页安装或检查状态。"))
+                    .put("error", r.optString("error", "浏览器未能启动，请先在 EGBox 的「应用 → Chromium 浏览器」中安装或检查状态。"))
             }
         }
         return null

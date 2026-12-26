@@ -2,9 +2,7 @@ package dev.eg.box.ui
 
 import android.content.ClipboardManager
 import android.content.Context
-import android.content.Intent
 import android.graphics.Typeface
-import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
@@ -50,6 +48,7 @@ import com.termux.terminal.TerminalSession
 import com.termux.terminal.TerminalSessionClient
 import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
+import dev.eg.box.core.EgLog
 import dev.eg.box.core.Egbox
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -80,6 +79,7 @@ internal fun InteractiveSessionSheet(
     request: PtySheetRequest,
     onDismiss: () -> Unit,
     onLoginStateChanged: () -> Unit,
+    onOpenInContainerBrowser: (String) -> Unit = {},
 ) {
     val ctx = LocalContext.current.applicationContext
     val colors = MiuixTheme.colorScheme
@@ -113,15 +113,30 @@ internal fun InteractiveSessionSheet(
         onDismiss()
     }
 
+    // 关键：TerminalSession 只在有新输出时回调 onTextChanged，真正触发 TerminalView 重绘的是
+    // onScreenUpdated()（Termux 原版在 TermuxTerminalSessionActivityClient.onTextChanged 里调用）。
+    // 之前这里是空实现，导致会话画面冻结在首次绘制，按键已写入 pty 但界面看起来毫无反应。
+    fun requestRedraw() {
+        val v = viewHolder.value ?: return
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            v.onScreenUpdated()
+        } else {
+            mainHandler.post { viewHolder.value?.onScreenUpdated() }
+        }
+    }
+
     val sessionClient = remember(request) {
         object : TerminalSessionClient {
-            override fun onTextChanged(changedSession: TerminalSession) {}
+            override fun onTextChanged(changedSession: TerminalSession) {
+                requestRedraw()
+            }
             override fun onTitleChanged(changedSession: TerminalSession) {}
             override fun onSessionFinished(finishedSession: TerminalSession) {
                 mainHandler.post {
                     val code = runCatching { finishedSession.exitStatus }.getOrDefault(-1)
                     finished = true
                     exitCode = code
+                    viewHolder.value?.onScreenUpdated()
                     if (request.isLogin && code == 0 && !markedLoggedIn) {
                         markedLoggedIn = true
                         runCatching { Egbox.markAppLoggedIn(ctx, request.appId, true) }
@@ -143,8 +158,8 @@ internal fun InteractiveSessionSheet(
                     session?.write(bytes, 0, bytes.size)
                 }
             }
-            override fun onBell(session: TerminalSession) {}
-            override fun onColorsChanged(session: TerminalSession) {}
+            override fun onBell(session: TerminalSession) { requestRedraw() }
+            override fun onColorsChanged(session: TerminalSession) { requestRedraw() }
             override fun onTerminalCursorStateChange(state: Boolean) {}
             override fun setTerminalShellPid(session: TerminalSession, pid: Int) {
                 pidHolder[0] = pid
@@ -183,7 +198,7 @@ internal fun InteractiveSessionSheet(
             override fun readShiftKey() = false
             override fun readFnKey() = false
             override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession?) = false
-            override fun onEmulatorSet() {}
+            override fun onEmulatorSet() { requestRedraw() }
             override fun logError(tag: String, message: String) {}
             override fun logWarn(tag: String, message: String) {}
             override fun logInfo(tag: String, message: String) {}
@@ -226,11 +241,36 @@ internal fun InteractiveSessionSheet(
     }
 
     fun writeRaw(data: ByteArray) {
-        session?.write(data, 0, data.size)
+        val active = session
+        if (active == null) {
+            EgLog.event(ctx, "input.write.skip", "none", "会话尚未就绪，丢弃 ${data.size} 字节", null)
+            return
+        }
+        active.write(data, 0, data.size)
+        EgLog.event(ctx, "input.write.raw", "none", "写入 ${data.size} 字节（ctrl=$ctrlActive）", null)
         viewHolder.value?.requestFocus()
     }
 
-    fun writeText(text: String) = writeRaw(text.toByteArray(Charsets.UTF_8))
+    // Ctrl 开关：打开后下一个可打印字符按控制码发送（c→0x03、[→ESC 等）并复位。
+    fun applyCtrlIfNeeded(text: String): String {
+        if (!ctrlActive) return text
+        ctrlActive = false
+        if (text.isEmpty()) return text
+        val c = text[0]
+        val mapped: Char = when {
+            c in 'a'..'z' -> (c.code - 96).toChar()
+            c == '@' || c == ' ' || c == '`' -> '\u0000'
+            c in '['..'_' -> (c.code - 64).toChar()
+            c == '?' -> '\u007f'
+            else -> c
+        }
+        return if (mapped == c) text else mapped + text.substring(1)
+    }
+
+    fun writeText(text: String) {
+        val payload = applyCtrlIfNeeded(text)
+        writeRaw(payload.toByteArray(Charsets.UTF_8))
+    }
 
     fun restart() {
         terminateSessionTree(session)
@@ -277,7 +317,7 @@ internal fun InteractiveSessionSheet(
                 }
 
                 Text(
-                    text = "在下方区域完成交互授权；出现链接可点上方按钮打开浏览器。",
+                    text = "在下方区域完成交互授权；出现链接可点「在容器浏览器打开」，在当前会话中完成授权（不会关闭当前会话）。",
                     style = MiuixTheme.textStyles.footnote1,
                     color = colors.onSurfaceVariantSummary,
                 )
@@ -307,16 +347,16 @@ internal fun InteractiveSessionSheet(
                         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton(
                                 text = "复制链接",
-                                onClick = { copier(url) },
+                                onClick = {
+                                    copier(url)
+                                    EgLog.event(ctx, "input.link.copy", "none", "已复制授权链接", null)
+                                },
                             )
                             TextButton(
-                                text = "浏览器打开",
+                                text = "在容器浏览器打开",
                                 onClick = {
-                                    runCatching {
-                                        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
-                                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        ctx.startActivity(intent)
-                                    }
+                                    EgLog.event(ctx, "input.browser.open", "none", "在容器浏览器打开授权链接（${url.take(120)}）", null)
+                                    onOpenInContainerBrowser(url)
                                 },
                             )
                         }
@@ -406,6 +446,7 @@ internal fun InteractiveSessionSheet(
                             val text = inputState.text.toString()
                             if (text.isNotEmpty()) {
                                 val payload = if (text.endsWith("\r")) text else "$text\r"
+                                EgLog.event(ctx, "input.send", "none", "发送输入框内容（${text.length} 字符）", null)
                                 writeText(payload)
                                 inputState.edit { replace(0, length, "") }
                             }
