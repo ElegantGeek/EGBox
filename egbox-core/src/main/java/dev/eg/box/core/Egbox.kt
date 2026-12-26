@@ -12,6 +12,14 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+/** 网卡枚举条目（供设置页勾选远程访问地址）。 */
+data class McpNetAddr(
+    val address: String,
+    val iface: String,
+    val label: String,
+    val isLoopback: Boolean,
+)
+
 /**
  * EGBox 门面（契约 §5）：UI 唯一入口。所有方法同步返回，耗时操作内部丢后台线程。
  */
@@ -55,6 +63,9 @@ object Egbox {
             EgLog.open(app)
             // 对账上次进程退出时遗留的安装/登录 busy 状态（后台执行，不阻塞主线程）
             Thread { runCatching { AppInstaller.reconcileStartup(app.applicationContext) } }
+                .apply { isDaemon = true; start() }
+            // 兜底清理上次进程退出时可能残留的容器内浏览器进程（后台执行，不阻塞主线程）
+            Thread { runCatching { BrowserManager.cleanupOrphansAsync(app.applicationContext) } }
                 .apply { isDaemon = true; start() }
             EgLog.event(app, "app.start", "start", "EGBox core init", null)
             inited = true
@@ -100,23 +111,72 @@ object Egbox {
     /** 换令牌并重启服务，返回新 token。 */
     fun rotateToken(ctx: Context): String = EgboxServer.rotateToken(ctx)
 
+    // ------------------------------------------------------------ 远程 MCP 网络
+
+    fun mcpRemoteEnabled(ctx: Context): Boolean = EgboxServer.remoteEnabled(ctx)
+
+    fun mcpRemoteIps(ctx: Context): List<String> = EgboxServer.remoteIps(ctx)
+
+    fun mcpNetAddresses(): List<McpNetAddr> =
+        EgboxServer.listAddresses().map { McpNetAddr(it.address, it.interfaceName, it.displayName, it.isLoopback) }
+
+    fun setMcpRemote(ctx: Context, enabled: Boolean, ips: List<String>) =
+        EgboxServer.applyNetworkConfig(ctx, enabled, ips)
+
+    fun maskToken(token: String): String = EgboxServer.maskToken(token)
+
+    fun mcpEndpoints(ctx: Context): List<String> = EgboxServer.endpoints
+
+    /** 面向云端 Agent 的接入提示词（含完整令牌，仅用于用户点击复制动作，切勿写日志/打印）。 */
+    fun cloudAgentPrompt(ctx: Context): String {
+        val endpoints = EgboxServer.endpoints
+        val remote = endpoints.firstOrNull { !it.startsWith("http://127.0.0.1") }
+        val preferred = remote ?: endpoints.firstOrNull()
+            ?: "http://127.0.0.1:${if (EgboxServer.mcpPort > 0) EgboxServer.mcpPort else 7787}/mcp"
+        val token = EgboxServer.getToken(ctx)
+        return buildString {
+            append("MCP 名称: EGBox\n")
+            append("MCP 地址: $preferred\n")
+            append("鉴权令牌: $token\n")
+            append("传输方式: Streamable HTTP（请求头 Authorization: Bearer 令牌）\n")
+            append("可用工具组: 设备远控（ui_tree / tap / screenshot 等）、浏览器控制（browser_status / browser_open / browser_snapshot 等）、容器 CLI（cli_list / cli_run / container_exec）\n")
+            append("说明: 仅同一 EasyTier 网络内可访问，请妥善保管令牌。")
+        }
+    }
+
+    // ------------------------------------------------------------ 浏览器（BrowserManager 由浏览器模块实现）
+
+    fun browserStatus(ctx: Context): JSONObject = BrowserManager.status(ctx)
+
+    fun browserRefresh(ctx: Context): JSONObject = BrowserManager.refreshStatus(ctx)
+
+    fun browserInstall(ctx: Context) = BrowserManager.install(ctx)
+
+    fun browserUninstall(ctx: Context) = BrowserManager.uninstall(ctx)
+
+    fun browserStartHeadless(ctx: Context) = BrowserManager.startHeadless(ctx)
+
+    fun browserStartHeaded(ctx: Context) = BrowserManager.startHeaded(ctx)
+
+    fun browserStop(ctx: Context) = BrowserManager.stop(ctx)
+
     /** 给 AI 的连接提示词：端点、令牌、自查顺序、权限引导。 */
     fun aiPrompt(ctx: Context): String {
-        // EGM 0.2.0 规范：优先直接使用 EgmClientPrompt.build(server) 生成的官方提示词
-        val sdkPrompt = EgboxServer.clientPrompt
-        if (sdkPrompt.isNotBlank()) return sdkPrompt
         val token = EgboxServer.getToken(ctx)
-        val mcp = "http://127.0.0.1:${if (EgboxServer.mcpPort > 0) EgboxServer.mcpPort else 7787}/mcp"
+        val loopback = "http://127.0.0.1:${if (EgboxServer.mcpPort > 0) EgboxServer.mcpPort else 7787}/mcp"
         val rest = "http://127.0.0.1:${if (EgboxServer.restPort > 0) EgboxServer.restPort else 7788}"
+        val allEndpoints = EgboxServer.endpoints.ifEmpty { listOf(loopback) }
         return buildString {
             append("你正在通过 EGBox 本地桥控制这台 Android 设备。\n")
-            append("MCP 端点：$mcp\n")
+            append("MCP 端点：\n")
+            allEndpoints.forEach { append("· ").append(it).append("\n") }
             append("REST 端点：$rest\n")
             append("鉴权：Authorization: Bearer $token\n")
             append("首次接入顺序：tools/list → guide → body_state → ui_tree。\n")
             append("每次点击/滑动/输入后，调 body_state 或 events_since 自查前台应用与结果。\n")
             append("无障碍是基础权限：未开启时调 perm_open 传 a11y 拉起系统页让用户开启，再重试界面操作。\n")
             append("root / shell 工具在未授权时会返回不可用提示，不要反复重试。\n")
+            append("除设备远控外，还提供浏览器控制（browser_*）与容器 CLI（cli_* / container_exec）工具。\n")
             append("日志：triage / query_logs / sessions / stats / export_logs 直接读本机 EGLC 目录。")
         }
     }
@@ -360,19 +420,29 @@ object Egbox {
         keepAlive.put("running", kaActive)
         root.put("keepAlive", keepAlive)
 
+        val mcpUrl = "http://127.0.0.1:${EgboxServer.mcpPort.coerceAtLeast(7787)}/mcp"
+        val restUrl = "http://127.0.0.1:${EgboxServer.restPort.coerceAtLeast(7788)}"
         val server = JSONObject()
             .put("running", EgboxServer.isRunning())
             .put("starting", EgboxServer.starting)
             .put("error", EgboxServer.lastError)
             .put("mcpPort", EgboxServer.mcpPort)
             .put("restPort", EgboxServer.restPort)
-            .put("mcpUrl", "http://127.0.0.1:${EgboxServer.mcpPort.coerceAtLeast(7787)}/mcp")
-            .put("restUrl", "http://127.0.0.1:${EgboxServer.restPort.coerceAtLeast(7788)}")
+            .put("mcpUrl", mcpUrl)
+            .put("restUrl", restUrl)
             .put("token", EgboxServer.getToken(ctx))
             .put("prompt", aiPrompt(ctx))
             .put("tools", EgboxTools.TOTAL_TOOLS)
             .put("a11y", EgBodyA11y.connected())
+            .put("remoteEnabled", EgboxServer.remoteEnabled(ctx))
+            .put("remoteIps", JSONArray(EgboxServer.remoteIps(ctx)))
+            .put("mode", EgboxServer.modeName)
+            .put("endpoints", JSONArray(EgboxServer.endpoints.ifEmpty { listOf(mcpUrl) }))
+            .put("tokenMasked", maskToken(EgboxServer.getToken(ctx)))
+            .put("cloudPrompt", cloudAgentPrompt(ctx))
         root.put("server", server)
+
+        root.put("browser", runCatching { BrowserManager.status(ctx) }.getOrElse { JSONObject() })
 
         val perms = JSONObject()
             .put("a11y", EgBodyA11y.connected())

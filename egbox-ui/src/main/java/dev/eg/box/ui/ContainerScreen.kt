@@ -4,7 +4,9 @@ import android.content.Context
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -15,7 +17,11 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
@@ -24,6 +30,8 @@ import androidx.compose.ui.unit.dp
 import com.elegantgeek.egui.ext.EgCardRow
 import com.elegantgeek.egui.ext.LocalEgPopupDeck
 import dev.eg.box.core.Egbox
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import top.yukonga.miuix.kmp.basic.BasicComponent
 import top.yukonga.miuix.kmp.basic.Button
@@ -53,6 +61,14 @@ internal fun ContainerScreen(
     val tail = container?.optStr("logTail").orEmpty().trim()
     val updatedAt = container?.optLong("updatedAt", 0L) ?: 0L
     val busy = progress.isInstalling || container?.optBool("installing") == true
+    val browser = snapshot?.optJSONObject("browser")
+    val containerReady = Egbox.isContainerReady(ctx)
+    var showBrowser by remember { mutableStateOf(false) }
+
+    LaunchedEffect(containerReady) {
+        if (containerReady) withContext(Dispatchers.IO) { runCatching { Egbox.browserRefresh(ctx) } }
+        onRefresh()
+    }
 
     fun startInstall() {
         if (busy) return
@@ -60,6 +76,7 @@ internal fun ContainerScreen(
         onRefresh()
     }
 
+    Box(Modifier.fillMaxSize()) {
     EgPage(
         title = "容器",
         subtitle = "Debian trixie · proot",
@@ -118,6 +135,20 @@ internal fun ContainerScreen(
             }
         }
 
+        item { EgGroupTitle("Chromium 浏览器") }
+        item {
+            EgCardGroup {
+                ContainerBrowserCard(
+                    browser = browser,
+                    containerReady = containerReady,
+                    ctx = ctx,
+                    deck = deck,
+                    onOpenSheet = { showBrowser = true },
+                    onRefresh = onRefresh,
+                )
+            }
+        }
+
         item { EgGroupTitle("操作") }
         item {
             EgCardGroup {
@@ -139,6 +170,15 @@ internal fun ContainerScreen(
                 ContainerLogTail(tail = tail, updatedAt = updatedAt, onOpenLogs = onOpenLogs)
             }
         }
+
+    }
+    if (showBrowser) {
+        BrowserSheet(
+            ctx = ctx,
+            onDismiss = { showBrowser = false; onRefresh() },
+            onRefresh = onRefresh,
+        )
+    }
     }
 }
 
@@ -504,6 +544,161 @@ private fun ContainerActions(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun ContainerBrowserCard(
+    browser: JSONObject?,
+    containerReady: Boolean,
+    ctx: Context,
+    deck: com.elegantgeek.egui.ext.EgPopupDeckState?,
+    onOpenSheet: () -> Unit,
+    onRefresh: () -> Unit,
+) {
+    val colors = MiuixTheme.colorScheme
+    val installed = browser?.optBool("installed") == true
+    val version = browser?.optStr("version").orEmpty()
+    val mode = browser?.optStr("mode").orEmpty().ifBlank { "stopped" }
+    val busy = browser?.optBool("busy") == true ||
+        mode in listOf("installing", "uninstalling", "starting", "stopping")
+    val lastError = browser?.optStr("lastError").orEmpty()
+    val cdpReady = browser?.optBool("cdpReady") == true
+    val running = mode == "headless" || mode == "headed"
+
+    val stateLabel = when (mode) {
+        "headless" -> if (cdpReady) "无头运行中" else "无头启动中…"
+        "headed" -> "有头登录中"
+        "installing" -> "正在安装…"
+        "uninstalling" -> "正在卸载…"
+        "starting" -> "正在启动…"
+        "stopping" -> "正在停止…"
+        "error" -> "异常"
+        else -> "已停止"
+    }
+    val stateColor = if (running) colors.primary else colors.onSurfaceVariantSummary
+
+    fun confirmUninstall() {
+        deck?.push(
+            title = "卸载 Chromium？",
+            subtitle = "将移除容器内 Chromium 与相关组件，当前登录状态会一并清除。",
+            rows = listOf(EgCardRow(title = "Chromium", subtitle = "卸载后可重新安装")),
+            cancelText = "取消",
+            confirmText = "卸载",
+            onConfirm = {
+                runCatching { Egbox.browserUninstall(ctx) }
+                onRefresh()
+            },
+        )
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        PrefValue(
+            title = "安装状态",
+            value = if (!containerReady) "容器未就绪" else if (installed) {
+                "已安装" + (if (version.isNotBlank()) " · $version" else "")
+            } else "未安装",
+        )
+        PrefValue(title = "运行状态", value = stateLabel, valueColor = stateColor)
+        Text(
+            text = "无头模式供 AI Agent 通过 CDP 控制浏览器；有头模式打开可视化登录画面，两者共用同一份用户数据（登录状态会保留）。",
+            style = MiuixTheme.textStyles.body2,
+            color = colors.onSurfaceVariantSummary,
+        )
+
+        if (!containerReady) {
+            Text(
+                text = "容器尚未初始化，请先在上方完成初始化后再安装浏览器。",
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantSummary,
+            )
+        } else if (!installed) {
+            Button(
+                onClick = {
+                    runCatching { Egbox.browserInstall(ctx) }
+                    onRefresh()
+                },
+                enabled = !busy,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Text("安装 Chromium")
+            }
+        } else {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Button(
+                    onClick = {
+                        runCatching { Egbox.browserStartHeadless(ctx) }
+                        onRefresh()
+                    },
+                    enabled = !busy && mode != "headless",
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text(if (mode == "headless") "无头运行中" else "启动无头")
+                }
+                Button(
+                    onClick = {
+                        runCatching { Egbox.browserStartHeaded(ctx) }
+                        onOpenSheet()
+                    },
+                    enabled = !busy && mode != "headed",
+                    modifier = Modifier.weight(1f),
+                ) {
+                    Text("有头登录")
+                }
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    text = "停止",
+                    onClick = {
+                        runCatching { Egbox.browserStop(ctx) }
+                        onRefresh()
+                    },
+                    enabled = !busy && running,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(
+                    text = "卸载",
+                    onClick = { confirmUninstall() },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                TextButton(
+                    text = "更新 Chromium",
+                    onClick = {
+                        runCatching { Egbox.browserInstall(ctx) }
+                        onRefresh()
+                    },
+                    enabled = !busy,
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (lastError.isNotBlank()) {
+            Text(
+                text = lastError,
+                style = MiuixTheme.textStyles.footnote1,
+                color = colors.onSurfaceVariantActions,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
         }
     }
 }

@@ -7,7 +7,11 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -62,6 +66,33 @@ internal fun SettingsScreen(
     val tools = server?.optInt("tools", 0) ?: 0
     val prompt = server?.optStr("prompt").orEmpty().ifBlank {
         runCatching { Egbox.aiPrompt(ctx) }.getOrDefault("")
+    }
+
+    val remoteEnabled = server?.optBool("remoteEnabled") == true
+    val remoteIps: List<String> = server?.optArr("remoteIps")?.let { arr ->
+        buildList {
+            for (i in 0 until arr.length()) {
+                arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+        }
+    } ?: emptyList()
+    val modeName = server?.optStr("mode").orEmpty()
+    val endpoints: List<String> = server?.optArr("endpoints")?.let { arr ->
+        buildList {
+            for (i in 0 until arr.length()) {
+                arr.optString(i).trim().takeIf { it.isNotEmpty() }?.let { add(it) }
+            }
+        }
+    } ?: emptyList()
+    val tokenMasked = server?.optStr("tokenMasked").orEmpty().ifBlank { maskToken(token) }
+    val cloudPrompt = server?.optStr("cloudPrompt").orEmpty().ifBlank {
+        runCatching { Egbox.cloudAgentPrompt(ctx) }.getOrDefault("")
+    }
+    val remoteUrl = endpoints.firstOrNull { !it.startsWith("http://127.0.0.1") } ?: ""
+
+    var netTick by remember { mutableIntStateOf(0) }
+    val netAddrs = remember(netTick) {
+        runCatching { Egbox.mcpNetAddresses() }.getOrDefault(emptyList()).filter { !it.isLoopback }
     }
 
     val progress = parseContainerProgress(snapshot?.optJSONObject("container"))
@@ -155,7 +186,7 @@ internal fun SettingsScreen(
                 PrefValue("REST 端口", portText(restPort))
                 PrefInfo("MCP 端点", mcpUrl.ifBlank { "—" }, mono = true)
                 PrefInfo("REST 端点", restUrl.ifBlank { "—" }, mono = true)
-                PrefValue("访问令牌", maskToken(token), mono = true)
+                PrefValue("访问令牌", tokenMasked, mono = true)
                 ActionRow(
                     title = "复制 MCP 端点",
                     summary = mcpUrl.ifBlank { "尚未生成" },
@@ -202,6 +233,93 @@ internal fun SettingsScreen(
                             },
                         )
                     },
+                )
+            }
+        }
+
+        // ------------------------------------------------------------ EasyTier 远程访问
+        item { EgGroupTitle("EasyTier 远程访问") }
+        item {
+            EgCardGroup {
+                PrefInfo(
+                    "说明",
+                    "开启后允许同一 EasyTier 网络内的设备访问 MCP；仅勾选 EasyTier 网段时不会暴露到公网或 Wi-Fi。",
+                )
+                PrefSwitch(
+                    title = "EasyTier 远程访问",
+                    summary = when {
+                        !remoteEnabled -> "关闭 · 仅本机回环访问"
+                        modeName == "selected" -> "已开启 · ${remoteIps.size} 个网卡地址"
+                        else -> "已开启 · 未选择可用网卡，当前仅回环"
+                    },
+                    checked = remoteEnabled,
+                    enabled = !serverStarting,
+                    onCheckedChange = { on ->
+                        val nextIps = if (on) {
+                            if (remoteIps.isNotEmpty()) remoteIps
+                            else netAddrs.filter { it.address.startsWith("10.144.144.") }
+                                .map { it.address }
+                        } else {
+                            remoteIps
+                        }
+                        runCatching { Egbox.setMcpRemote(ctx, on, nextIps) }
+                        onRefresh()
+                    },
+                )
+                ActionRow(
+                    title = "网卡地址列表",
+                    summary = if (netAddrs.isEmpty()) "暂未枚举到可用网卡地址"
+                    else "已枚举 ${netAddrs.size} 个非回环地址",
+                    actionLabel = "刷新",
+                    enabled = true,
+                    onClick = { netTick++ },
+                )
+                if (netAddrs.isEmpty()) {
+                    BasicComponent(title = "暂未枚举到可用网卡地址")
+                } else {
+                    netAddrs.forEach { addr ->
+                        val selected = addr.address in remoteIps
+                        BasicComponent(
+                            title = addr.address,
+                            summary = buildString {
+                                append("接口 ").append(addr.iface)
+                                if (addr.label.isNotBlank() && addr.label != addr.iface) {
+                                    append(" · ").append(addr.label)
+                                }
+                            },
+                            endActions = {
+                                TextButton(
+                                    text = if (selected) "已选" else "选择",
+                                    enabled = !serverStarting,
+                                    onClick = {
+                                        val next = if (selected) remoteIps - addr.address
+                                        else remoteIps + addr.address
+                                        runCatching { Egbox.setMcpRemote(ctx, remoteEnabled, next) }
+                                        onRefresh()
+                                    },
+                                    insideMargin = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                    minHeight = 36.dp,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                            },
+                        )
+                    }
+                }
+                endpoints.forEach { ep -> PrefInfo("MCP 端点", ep, mono = true) }
+                ActionRow(
+                    title = "复制远程 MCP 端点",
+                    summary = remoteUrl.ifBlank { "未开启" },
+                    actionLabel = "复制",
+                    enabled = remoteUrl.isNotBlank(),
+                    onClick = { copier(remoteUrl) },
+                )
+                PrefInfo("风险提示", "仅同一 EasyTier 网络内可访问，需持有令牌")
+                ActionRow(
+                    title = "复制云端 Agent 提示词",
+                    summary = "含 MCP 地址、令牌与工具组说明，可直接粘贴给远程 AI",
+                    actionLabel = "复制",
+                    enabled = cloudPrompt.isNotBlank(),
+                    onClick = { copier(cloudPrompt) },
                 )
             }
         }
@@ -349,7 +467,7 @@ internal fun SettingsScreen(
                 PrefValue("许可证", "GPLv3")
                 PrefValue("EGUI", "0.6.1")
                 PrefValue("Miuix", "0.9.5")
-                PrefValue("EGM", "0.1.0")
+                PrefValue("EGM", "0.4.0")
                 PrefValue("EGK", "3.1.2")
                 PrefValue("EGLC", "0.16.0")
                 PrefArrow(

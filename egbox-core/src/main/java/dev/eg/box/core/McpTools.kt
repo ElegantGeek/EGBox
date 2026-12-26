@@ -19,9 +19,10 @@ import java.util.Locale
 import java.util.TreeSet
 
 /**
- * EGBox MCP 工具集（契约 §4，共 43 个）。
+ * EGBox MCP 工具集（契约 §4，共 61 个：原有 43 + 浏览器 15 + 容器 CLI 3）。
  *
  * 常驻 14 + 无障碍 12 + shell 11 + root 6；日志类 5 个直接走 [EgLog]（EGLC）。
+ * 浏览器 15 个见 [EgboxBrowserTools]，容器 CLI 3 个见 [EgboxCliTools]。
  * 回调在 EGM tokio 工作线程触发，实现必须线程安全；无障碍静态方法已在 main handler 上派发。
  */
 class EgboxTools(private val ctx: Context) {
@@ -735,6 +736,9 @@ class EgboxTools(private val ctx: Context) {
                 .append("POST $ep\n")
                 .append("Authorization: Bearer <令牌> · Content-Type: application/json\n")
                 .append("首次按 tools/list → guide → body_state → ui_tree 走一遍。\n")
+            sb.append("\n## 浏览器与容器 CLI（免 root）\n")
+                .append("browser_status / browser_mode / browser_open / browser_snapshot / browser_click / browser_fill / browser_press / browser_scroll / browser_wait / browser_eval / browser_tabs / browser_screenshot：控制 EGBox 容器内的 Chromium（需先在应用「容器」页安装并启动；有头登录由用户在 EGBox 弹层完成）。\n")
+                .append("cli_list / cli_run / container_exec：在 Debian 容器内免 root 调用内置 CLI 或执行任意 shell 命令。\n")
         }
         return sb.toString()
     }
@@ -783,7 +787,7 @@ class EgboxTools(private val ctx: Context) {
     }
 
     companion object {
-        /** 契约 §4：43 个工具。 */
-        const val TOTAL_TOOLS = 43
+        /** 契约 §4：61 个工具（原有 43 + 浏览器 15 + 容器 CLI 3）。 */
+        const val TOTAL_TOOLS = 61
     }
 }

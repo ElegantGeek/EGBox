@@ -42,6 +42,7 @@
 
     <application
         android:name="dev.eg.box.EgboxApplication"
+        android:networkSecurityConfig="@xml/network_security_config"
         android:allowBackup="false"
         android:banner="@drawable/banner"
         android:icon="@mipmap/ic_launcher"
