@@ -156,7 +156,7 @@ private fun ContainerHero(
     val stateText = when {
         progress.isNone -> "尚未初始化"
         progress.isInstalling -> "正在初始化 · 请保持应用在前台"
-        progress.isReady -> "容器已就绪，可安装并运行 CLI"
+        progress.isReady -> "容器已就绪，可安装并运行应用"
         progress.hasError -> "初始化中断，可重试或重建"
         else -> progress.state
     }

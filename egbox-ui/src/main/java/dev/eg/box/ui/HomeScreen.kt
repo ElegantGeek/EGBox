@@ -229,7 +229,7 @@ internal fun HomeScreen(
                 PrefArrow(
                     title = "已装应用",
                     summary = if (installedApps.isEmpty()) {
-                        "尚未安装任何 CLI，前往应用页挑选或添加自定义命令"
+                        "尚未安装任何应用，前往应用页挑选或添加自定义应用"
                     } else {
                         installedApps.take(3).joinToString(" · ") { app ->
                             app.optStr("name").ifBlank { app.optStr("id") }

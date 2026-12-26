@@ -317,7 +317,7 @@ internal fun InteractiveSessionSheet(
                 }
 
                 Text(
-                    text = "在下方区域完成交互授权；出现链接可点「在容器浏览器打开」，在当前会话中完成授权（不会关闭当前会话）。",
+                    text = "在下方区域完成交互授权；出现链接可点「打开浏览器」，会在容器内 Chromium 浏览器画面中打开该链接（不会关闭当前会话）。",
                     style = MiuixTheme.textStyles.footnote1,
                     color = colors.onSurfaceVariantSummary,
                 )
@@ -353,9 +353,9 @@ internal fun InteractiveSessionSheet(
                                 },
                             )
                             TextButton(
-                                text = "在容器浏览器打开",
+                                text = "打开浏览器",
                                 onClick = {
-                                    EgLog.event(ctx, "input.browser.open", "none", "在容器浏览器打开授权链接（${url.take(120)}）", null)
+                                    EgLog.event(ctx, "input.browser.open", "none", "打开容器内浏览器授权链接（${url.take(120)}）", null)
                                     onOpenInContainerBrowser(url)
                                 },
                             )

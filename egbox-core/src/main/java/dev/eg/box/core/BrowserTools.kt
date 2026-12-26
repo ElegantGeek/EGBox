@@ -51,7 +51,7 @@ class EgboxBrowserTools(private val ctx: Context) {
 
     @EgmTool(
         name = "browser_mode",
-        description = "切换浏览器模式：headless 无头后台运行（Agent 控制用）、headed 有头可视化（用户在 EGBox 的 Chromium 浏览器登录弹层中操作登录，完成后调用 headless 切回）、stop 停止浏览器。",
+        description = "切换浏览器模式：headless 无头后台运行（Agent 控制用，等同应用页 Chromium 条目的「运行」）、headed 有头可视化（等同应用页 Chromium 条目「登录」打开的浏览器画面，用户在弹层内操作登录，完成后调用 headless 切回）、stop 停止浏览器（等同「停止」）。",
         readOnly = false
     )
     fun browserMode(
@@ -67,7 +67,7 @@ class EgboxBrowserTools(private val ctx: Context) {
                 val r = BrowserManager.startHeadedSync(ctx)
                 r.put(
                     "note",
-                    "有头模式已启动，请用户在 EGBox 的「应用 → Chromium 浏览器」中点击有头登录弹层完成登录，完成后调用 browser_mode(headless) 切回无头模式（同一份登录数据会保留）。"
+                    "有头模式已启动，请用户在 EGBox 的「应用」页 Chromium 浏览器条目点「登录」打开浏览器画面完成登录，完成后调用 browser_mode(headless) 切回无头模式（同一份登录数据会保留）。"
                 )
                 r
             }
@@ -289,7 +289,7 @@ class EgboxBrowserTools(private val ctx: Context) {
         val st = try { BrowserManager.status(ctx) } catch (_: Throwable) { JSONObject() }
         if (!st.optBoolean("installed", false)) {
             return JSONObject().put("ok", false)
-                .put("error", "Chromium 尚未安装：请先在 EGBox 的「应用 → Chromium 浏览器」中安装 Chromium，再调用浏览器工具。")
+                .put("error", "Chromium 尚未安装：请先在 EGBox 的「应用」页 Chromium 浏览器条目点「安装」，再调用浏览器工具。")
         }
         if (st.optString("mode", BrowserManager.MODE_STOPPED) == BrowserManager.MODE_STOPPED) {
             val r = try { BrowserManager.ensureHeadless(ctx) } catch (t: Throwable) {
@@ -297,7 +297,7 @@ class EgboxBrowserTools(private val ctx: Context) {
             }
             if (!r.optBoolean("ok")) {
                 return JSONObject().put("ok", false)
-                    .put("error", r.optString("error", "浏览器未能启动，请先在 EGBox 的「应用 → Chromium 浏览器」中安装或检查状态。"))
+                    .put("error", r.optString("error", "浏览器未能启动，请先在 EGBox 的「应用」页 Chromium 浏览器条目检查安装状态或重试。"))
             }
         }
         return null

@@ -52,8 +52,8 @@ android {
     defaultConfig {
         minSdkVersion project.properties.minSdkVersion.toInteger()
         targetSdkVersion project.properties.targetSdkVersion.toInteger()
-        versionCode 10
-        versionName "1.1.1-egbox"
+        versionCode 11
+        versionName "1.1.2-egbox"
         applicationId "eg.box.app"
 
         if (appVersionName) versionName = appVersionName
